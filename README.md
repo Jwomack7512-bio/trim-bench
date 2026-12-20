@@ -2,9 +2,13 @@
 
 Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV. Everything except fetching YouTube links works offline.
 
+### ⬇ [Download Trim Bench for Windows](https://github.com/Jwomack7512-bio/trim-bench/releases/latest)
+
+On the download page, get **`TrimBench-2.0-Setup.exe`** and double-click it. That's the whole install. It needs Windows 10 or 11.
+
 ## Installing on a Windows PC
 
-Give the other person **`TrimBench-2.0-Setup.exe`** (or the `.zip`) from `dist/`. To make those files, see [Building the installers](#building-the-installers).
+Download **`TrimBench-2.0-Setup.exe`** (or the `.zip`) from the [Releases page](https://github.com/Jwomack7512-bio/trim-bench/releases/latest). To build those files yourself, see [Building the installers](#building-the-installers).
 
 - **Setup.exe**: double-click it. Because it isn't code-signed, Windows may show *"Windows protected your PC"*. Click *More info → Run anyway*.
 - **Zip**: right-click → *Extract All*, then double-click **`Install Trim Bench.cmd`** in the extracted folder.
@@ -121,6 +125,14 @@ This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with 
 - **Bundled Python:** both carry the official embeddable Python 3.14 from python.org. It's downloaded once into `installer/.cache`, and its Python Software Foundation signature is checked.
 - **Without Python:** `--no-python` makes a small package that relies on the PC's own Python.
 - **Not committed:** `dist/` and `installer/.cache/`.
+
+To publish a new version, raise the version in `trim_bench.py`, `installer/build.py` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
+
+```
+gh release create v2.1 dist/TrimBench-2.1-Setup.exe dist/TrimBench-2.1-Windows.zip --title "Trim Bench 2.1"
+```
+
+The download link above always points to the newest Release.
 
 ## Files
 
