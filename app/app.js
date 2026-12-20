@@ -203,16 +203,37 @@
   /* ================================================================ loading */
   function stripExt(n) { return String(n || "").replace(/\.[^./\\]{1,5}$/, ""); }
 
+  // Recordings longer than this, if they're WebM/Opus (YouTube's format), are decoded
+  // a piece at a time instead of all at once (2 hours would need ~3 GB of memory).
+  const LONG_SECS = 45 * 60;
+  async function loadAudio(blob, label) {
+    const ab = await blob.arrayBuffer();
+    const long = window.TBLong ? TBLong.open(ab, decode) : null;
+    if (long && long.duration > LONG_SECS) {
+      busyText("Opening a long recording", label || "");
+      await long.calibrate();
+      return long;
+    }
+    try {
+      return await decode(long ? ab.slice(0) : ab);
+    } catch (e) {
+      if (long) { await long.calibrate(); return long; }
+      const mb = blob.size / 1048576;
+      throw new Error(mb > 150
+        ? `Couldn't decode it: at ${Math.round(mb)} MB it's probably too long to open in one piece. Very long recordings work when they're WebM/Opus, which is what YouTube links give.`
+        : "This browser can't read its audio. Try an MP3, M4A, WAV, FLAC, OGG, WebM or MP4 file.");
+    }
+  }
+
   async function openFile(file) {
     if (!file) return;
     stopPlay();
     busy("Opening " + file.name, "Reading the file…");
     try {
-      const ab = await file.arrayBuffer();
       busyText("Decoding audio", file.name);
       let buf;
-      try { buf = await decode(ab); }
-      catch (e) { throw new Error(`Couldn't decode "${file.name}". This browser can't read its audio — try an MP3, M4A, WAV, FLAC, OGG or MP4 file.`); }
+      try { buf = await loadAudio(file, file.name); }
+      catch (e) { throw new Error(`"${file.name}": ${e.message}`); }
       await adopt(buf, { kind: "file", name: file.name, title: stripExt(file.name), fileSize: file.size }, { blob: file });
     } catch (e) {
       unbusy();
@@ -261,14 +282,16 @@
     if (!opts.restore && pend && pend.kind === src.kind && Math.abs((pend.duration || 0) - buf.duration) < 1.5 &&
         (src.kind === "youtube" ? pend.url === src.url : pend.name === src.name)) opts.restore = pend;
     S.projectId = null;
+    S.long = buf.long ? buf : null;
+    if (S.long) buf = { long: true, duration: S.long.duration, sampleRate: S.long.sampleRate, numberOfChannels: S.long.numberOfChannels, length: S.long.length };
     S.buf = buf; S.src = src; S.prep = null; S.feat = null;
     S.chans = [];
-    for (let c = 0; c < buf.numberOfChannels; c++) S.chans.push(buf.getChannelData(c));
+    if (!S.long) for (let c = 0; c < buf.numberOfChannels; c++) S.chans.push(buf.getChannelData(c));
     S.songs = []; S.active = null; S.playhead = 0; S.dirty = false;
     hist.undo.length = 0; hist.redo.length = 0; updUndo();
-    busyText("Reading the waveform", src.title || "");
+    busyText(S.long ? `Reading all ${fmtShort(buf.duration)} of the recording` : "Reading the waveform", src.title || "");
     busyProgress(0);
-    S.prep = await TS.prepare(buf, busyProgress);
+    S.prep = await TS.prepare(S.long || buf, busyProgress);
     const L = TS.loudness(S.prep);
     S.view = { t0: 0, t1: buf.duration };
     S.sections = [{ a: L.contentStart, b: L.contentEnd }];
@@ -410,7 +433,7 @@
       }
       busy("Opening " + rec.title, "Decoding audio…");
       try {
-        const buf = await decode(await blob.arrayBuffer());
+        const buf = await loadAudio(blob, rec.title);
         await adopt(buf, srcFromRecord(rec), { restore: rec });
       } catch (e) {
         unbusy();
@@ -534,7 +557,7 @@
     if (!/^https?:\/\//i.test(url)) url = "https://" + url;
     if (!helper.on) { showYtDialog("standalone"); return; }
     if (!helper.status) await refreshHelper();
-    if (!helper.status || !helper.status.ytdlp) {
+    if (!helper.status || !helper.status.ytdlp || !helper.status.js_runtime) {
       const ok = await setupYtdlp();
       if (!ok) return;
     }
@@ -551,10 +574,9 @@
       const r = fin.result;
       busy("Loading audio", r.title || "");
       const res = await api("/api/media/" + r.media, { raw: true });
-      const ab = await res.arrayBuffer();
-      const blob = new Blob([ab], { type: res.headers.get("Content-Type") || "" }); // copy for History (decoding consumes ab)
+      const blob = await res.blob();
       busyText("Decoding audio", r.title || "");
-      const buf = await decode(ab);
+      const buf = await loadAudio(blob, r.title);
       await adopt(buf, {
         kind: "youtube", name: r.title, title: r.title, uploader: r.uploader, artist: r.artist, album: r.album,
         year: r.release_year || "", url: r.webpage_url, media: r.media, chapters: r.chapters || [], description: r.description || "",
@@ -575,8 +597,14 @@
       $("ytBody").innerHTML = "This copy of Trim Bench is running in offline mode, without its helper, so it can't download from YouTube. Everything else works.<br><br>To turn on YouTube downloads, install <b>Python</b> (python.org) and <b>Node.js</b> (nodejs.org), then run the Trim Bench installer again. In the source folder you can also start <b>Trim Bench.pyw</b> directly.";
       $("ytInstall").hidden = true;
     } else {
+      const need = (helper.status && helper.status.needs) || { ytdlp: true, js: false };
+      const parts = [];
+      if (need.ytdlp) parts.push("<b>yt-dlp</b>, a free open-source downloader (about 25&nbsp;MB)");
+      if (need.js) parts.push("<b>Deno</b>, which yt-dlp needs to read YouTube pages (about 45&nbsp;MB)");
       $("ytTitle").textContent = "Set up YouTube downloads";
-      $("ytBody").innerHTML = "Trim Bench uses <b>yt-dlp</b>, a free open-source downloader, to get the audio from YouTube links. It's a single file (about 25&nbsp;MB) from the official yt-dlp releases on GitHub, saved in Trim Bench's <code>tools</code> folder.";
+      $("ytBody").innerHTML = "To get the audio from YouTube links, Trim Bench needs " + parts.join(" and ") +
+        ". It downloads them once from their official releases on GitHub and keeps them in its <code>tools</code> folder.";
+      $("ytInstall").textContent = "Download (" + ((need.ytdlp ? 25 : 0) + (need.js ? 45 : 0)) + " MB)";
       $("ytInstall").hidden = false;
     }
     d.returnValue = "";
@@ -594,7 +622,7 @@
       unbusy();
       if (fin.state !== "done") { status(fin.state === "cancelled" ? "Setup cancelled" : "yt-dlp setup failed: " + fin.error, fin.state === "cancelled" ? "" : "warn"); return false; }
       await refreshHelper();
-      status("YouTube downloads are ready (yt-dlp " + (fin.result && fin.result.version || "") + ")");
+      status("YouTube downloads are ready (yt-dlp " + (fin.result && fin.result.version || "") + (fin.result && fin.result.js_runtime ? ", " + fin.result.js_runtime : "") + ")");
       return true;
     } catch (e) {
       unbusy();
@@ -1059,24 +1087,53 @@
   function playRanges(ranges) {
     if (!S.buf) return;
     stopPlay();
-    const ac = audioCtx(), t0 = ac.currentTime + 0.04;
+    const ac = audioCtx(), t0 = ac.currentTime + (S.long ? 0.3 : 0.04);
     let acc = 0;
     const plan = [];
     for (const r of ranges) {
       const len = r.b - r.a;
       if (len < 0.01) continue;
-      const n = ac.createBufferSource();
-      n.buffer = S.buf;
-      n.connect(ac.destination);
-      n.start(t0 + acc, r.a, len);
-      P.nodes.push(n);
+      if (!S.long) {
+        const n = ac.createBufferSource();
+        n.buffer = S.buf;
+        n.connect(ac.destination);
+        n.start(t0 + acc, r.a, len);
+        P.nodes.push(n);
+      }
       plan.push({ at: acc, len, a: r.a });
       acc += len;
     }
     if (!plan.length) return;
     P.plan = plan; P.t0 = t0; P.total = acc;
+    P.token = (P.token || 0) + 1;
+    if (S.long) feedLong(plan, P.token);
     setPlayIcon(true);
     tickPlay();
+  }
+  // Long recordings play from pieces decoded just ahead of the playhead.
+  async function feedLong(plan, token) {
+    const ac = audioCtx(), CH = 8, SR = S.long.sampleRate;
+    for (const p of plan) {
+      const a0 = Math.round(p.a * SR), n = Math.round(p.len * SR);
+      for (let o = 0; o < n; o += CH * SR) {
+        const when = P.t0 + p.at + o / SR;
+        while (when - ac.currentTime > 10) { await sleep(200); if (P.token !== token) return; }
+        let r;
+        try { r = await S.long.read((a0 + o) / SR, (a0 + Math.min(n, o + CH * SR)) / SR); }
+        catch (e) { if (P.token === token) { status("Playback stopped: " + e.message, "warn"); stopPlay(); } return; }
+        if (P.token !== token) return;
+        const len = r.channels[0].length;
+        if (!len) continue;
+        const ab = ac.createBuffer(r.channels.length, len, r.sampleRate);
+        r.channels.forEach((c, i) => ab.copyToChannel(c, i));
+        const node = ac.createBufferSource();
+        node.buffer = ab;
+        node.connect(ac.destination);
+        node.start(Math.max(when, ac.currentTime));
+        P.nodes.push(node);
+        if (P.nodes.length > 8) P.nodes.splice(0, P.nodes.length - 8);
+      }
+    }
   }
   function tickPlay() {
     if (!P.plan) return;
@@ -1095,6 +1152,7 @@
     P.raf = requestAnimationFrame(tickPlay);
   }
   function stopPlay() {
+    P.token = (P.token || 0) + 1;
     for (const n of P.nodes) { try { n.stop(); } catch (e) { /* already stopped */ } }
     P.nodes = [];
     const was = !!P.plan;
@@ -1234,6 +1292,7 @@
     const spp = ((t1 - t0) * sr) / cols;
     let lv = null;
     for (const L of Pp.levels) if (L.bs <= spp) lv = L;
+    if (!lv && S.long) lv = Pp.levels[0];
     const env = Pp.env, eh = Math.round(Pp.envHop * sr), base = t0 * sr;
     for (let x = 0; x < cols; x++) {
       let s0 = Math.floor(base + x * spp), s1 = Math.floor(base + (x + 1) * spp);
@@ -1687,7 +1746,7 @@
     const count = parseInt($("optCount").value, 10);
     busy("Finding songs", "Listening for gaps and changes in the sound…", { progress: true, cancel: true });
     try {
-      S.feat = await TS.analyze(S.buf, S.prep, busyProgress, () => BUSY.cancelled);
+      S.feat = await TS.analyze(S.long || S.buf, S.prep, busyProgress, () => BUSY.cancelled);
       const r = TS.detect(S.prep, S.feat, { count: count > 0 ? count : null, minLen: +$("optMin").value, sensitivity: +$("optSens").value });
       if (!opt.initial) record();
       S.songs = r.songs.map((s) => newSong(s.start, s.end));
@@ -1801,17 +1860,21 @@
     await w.close();
   }
 
-  function sliceAudio(ranges, fade) {
-    const sr = S.buf.sampleRate, nch = S.chans.length;
+  async function sliceAudio(ranges, fade) {
+    const sr = S.buf.sampleRate, nch = S.buf.numberOfChannels;
     const segs = ranges.map((r) => ({ a: Math.round(r.a * sr), b: Math.round(r.b * sr) })).filter((r) => r.b > r.a);
     const total = segs.reduce((acc, r) => acc + r.b - r.a, 0);
     const channels = [];
     const seams = [];
-    for (let c = 0; c < nch; c++) {
-      const out = new Float32Array(total);
-      let o = 0;
-      segs.forEach((r, i) => { out.set(S.chans[c].subarray(r.a, r.b), o); o += r.b - r.a; if (c === 0 && i < segs.length - 1) seams.push(o); });
-      channels.push(out);
+    for (let c = 0; c < nch; c++) channels.push(new Float32Array(total));
+    let o = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const r = segs[i];
+      // long recordings: decode just this stretch
+      const src = S.long ? (await S.long.read(r.a / sr, r.b / sr)).channels : null;
+      for (let c = 0; c < nch; c++) channels[c].set(src ? src[Math.min(c, src.length - 1)].subarray(0, r.b - r.a) : S.chans[c].subarray(r.a, r.b), o);
+      o += r.b - r.a;
+      if (i < segs.length - 1) seams.push(o);
     }
     if (total > 8) {
       // joins between pieces always get a short click-free taper
@@ -1901,7 +1964,7 @@
         prog.set(it, 0);
         showProg();
         await sleep(0);
-        const seg = sliceAudio(it.ranges, it.fade);
+        const seg = await sliceAudio(it.ranges, it.fade);
         const onP = (p) => { prog.set(it, p); showProg(); if (it.id != null) rowState(it.id, Math.round(p * 100) + "%"); };
         const blob = !isMp3 ? TE.wav(seg, it.tags)
           : worker ? await worker.encode(seg, kbps, it.tags, onP)

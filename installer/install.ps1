@@ -4,12 +4,10 @@
   Copies Trim Bench to %LOCALAPPDATA%\Programs\Trim Bench, adds Start menu and
   desktop shortcuts, and registers an uninstaller under Settings > Apps.
 
-  How it opens depends on what this computer has:
-    * Python 3.8+  -> through the Trim Bench helper (YouTube links and saving
-                      straight into a folder work; everything else works offline)
-    * no Python    -> in offline mode, an Edge/Chrome app window showing the app
-                      files directly. Everything except YouTube works offline.
-  Run the installer again after installing Python to switch modes.
+  The package from build.py carries its own copy of Python, so Trim Bench runs
+  with its helper on any PC: YouTube links and saving straight into a folder
+  work, and everything else works offline. (Installing from a source checkout
+  without that copy uses the PC's Python 3.8+ if there is one, else offline mode.)
   Your yt-dlp copy and export-folder setting are kept when you reinstall or update.
 
   -Offline always uses offline mode, even when Python is installed.
@@ -56,11 +54,24 @@ try {
   }
   $extras = if (Test-Path (Join-Path $source 'uninstall.ps1')) { $source } else { $here }
 
+  # ---------------------------------------------- close a running Trim Bench
+  if (Test-Path $InstallDir) {
+    Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
+      Where-Object { $_.CommandLine -and $_.CommandLine -like "*$InstallDir*" } |
+      ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 300
+  }
+
   # ------------------------------------------------------------- copy program
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
   $appDir = Join-Path $InstallDir 'app'
   if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
   Copy-Item (Join-Path $source 'app') $appDir -Recurse
+  $pyDir = Join-Path $InstallDir 'python'
+  if (Test-Path (Join-Path $source 'python\pythonw.exe')) {
+    if (Test-Path $pyDir) { Remove-Item $pyDir -Recurse -Force }
+    Copy-Item (Join-Path $source 'python') $pyDir -Recurse
+  }
   foreach ($f in 'trim_bench.py', 'Trim Bench.pyw', 'README.md') {
     Copy-Item (Join-Path $source $f) $InstallDir -Force
   }
@@ -103,7 +114,8 @@ try {
     return $null
   }
 
-  $pythonw = if ($Offline) { $null } else { Find-Pythonw }
+  $bundled = Join-Path $InstallDir 'python\pythonw.exe'
+  $pythonw = if ($Offline) { $null } elseif (Test-Path $bundled) { $bundled } else { Find-Pythonw }
   $browser = Find-Browser
   $indexPath = Join-Path $appDir 'index.html'
   $indexUrl = ([System.Uri]$indexPath).AbsoluteUri
@@ -169,7 +181,7 @@ try {
 
   # ------------------------------------------------------------------- done
   $how = switch ($mode) {
-    'helper'  { "It runs with its helper, so YouTube links can be fetched as well (they need Node.js on this PC too). Everything else works offline." }
+    'helper'  { "Paste a YouTube link to get its audio: the first time, Trim Bench asks once to download what it needs. Everything else works offline." }
     'offline' { "It runs in offline mode: everything works without internet except fetching YouTube links, which needs Python (python.org). Install Python and run this setup again to turn that on." }
     default   { "No Edge or Chrome was found, so it opens in your default browser." }
   }

@@ -8,6 +8,10 @@ Makes
   dist/TrimBench-<version>-Windows.zip  the same thing as a zip with "Install Trim Bench.cmd"
 
 The .exe is a self-extracting package made with IExpress, which ships with Windows.
+Both carry the official embeddable Python (downloaded once from python.org into
+installer/.cache), so the installed app needs nothing else on the PC.
+Use --no-python for a small package that relies on the PC's own Python.
+
 Neither file is code-signed, so Windows SmartScreen may ask "Run anyway" the first time.
 """
 
@@ -17,10 +21,15 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import zipfile
 import zlib
 
 VERSION = "2.0"
+# The official "embeddable" Python from python.org is bundled so Trim Bench's helper
+# (YouTube, saving into folders) runs on PCs without Python.
+PYTHON_VERSION = "3.14.11"
+PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INST = os.path.join(ROOT, "installer")
 DIST = os.path.join(ROOT, "dist")
@@ -95,9 +104,41 @@ def make_icon(path):
         fh.write(head + entries + b"".join(images))
 
 
+# ------------------------------------------------------------------ python
+def bundled_python():
+    """Download (once) and unpack the embeddable Python; check its signature."""
+    cache = os.path.join(INST, ".cache")
+    os.makedirs(cache, exist_ok=True)
+    archive = os.path.join(cache, os.path.basename(PYTHON_URL))
+    if not os.path.isfile(archive):
+        print("downloading", PYTHON_URL)
+        req = urllib.request.Request(PYTHON_URL, headers={"User-Agent": "TrimBench-build"})
+        with urllib.request.urlopen(req, timeout=120) as resp, open(archive + ".part", "wb") as out:
+            shutil.copyfileobj(resp, out)
+        os.replace(archive + ".part", archive)
+    folder = os.path.join(cache, "python-" + PYTHON_VERSION)
+    if not os.path.isfile(os.path.join(folder, "pythonw.exe")):
+        shutil.rmtree(folder, ignore_errors=True)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(folder)
+    # make sure these really are the Python Software Foundation's signed files
+    ps = ("$s = Get-AuthenticodeSignature -FilePath '{}'; "
+          "'{{0}}|{{1}}' -f $s.Status, $s.SignerCertificate.Subject").format(os.path.join(folder, "pythonw.exe"))
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.strip()
+    if not out.startswith("Valid|") or "Python Software Foundation" not in out:
+        raise SystemExit("pythonw.exe in the embeddable package is not validly signed: " + out)
+    print("bundling Python", PYTHON_VERSION, "(signature:", out.split("|")[1].split(",")[0] + ")")
+    return folder
+
+
 # ---------------------------------------------------------------- packages
-def build_zip(path):
+def build_zip(path, python_dir=None):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        if python_dir:
+            for base, _, files in os.walk(python_dir):
+                for f in files:
+                    p = os.path.join(base, f)
+                    z.write(p, ("python/" + os.path.relpath(p, python_dir)).replace("\\", "/"))
         for src, dst in PAYLOAD:
             full = os.path.join(ROOT, src)
             if os.path.isdir(full):
@@ -184,8 +225,9 @@ def main():
     if not os.path.isfile(ico) or "--icon" in sys.argv:
         make_icon(ico)
         print("made", ico)
+    python_dir = None if "--no-python" in sys.argv else bundled_python()
     zip_path = os.path.join(DIST, f"TrimBench-{VERSION}-Windows.zip")
-    build_zip(zip_path)
+    build_zip(zip_path, python_dir)
     print("made", zip_path, os.path.getsize(zip_path) // 1024, "KB")
     exe = os.path.join(DIST, f"TrimBench-{VERSION}-Setup.exe")
     if build_exe(exe, zip_path):

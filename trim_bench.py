@@ -22,6 +22,7 @@ import time
 import urllib.request
 import uuid
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -34,6 +35,7 @@ CACHE_DIR = os.path.join(HERE, "cache")
 CONFIG_PATH = os.path.join(HERE, "config.json")
 LOG_PATH = os.path.join(HERE, "trim-bench.log")
 YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+DENO_URL = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TOKEN = secrets.token_urlsafe(24)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -128,11 +130,14 @@ def find_ytdlp():
 
 
 def js_runtime():
-    """yt-dlp needs a JavaScript runtime for YouTube. Deno is used by default."""
+    """yt-dlp needs a JavaScript runtime to read YouTube pages: the Deno copy that
+    Trim Bench downloads into tools/, else Deno or Node.js already on this PC."""
+    local = os.path.join(TOOLS_DIR, "deno.exe")
+    if os.path.isfile(local):
+        return "deno", ["--js-runtimes", "deno:" + local]
     if shutil.which("deno"):
         return "deno", []
-    node = shutil.which("node")
-    if node:
+    if shutil.which("node"):
         return "node", ["--js-runtimes", "node"]
     return None, []
 
@@ -241,7 +246,7 @@ def fetch_media(job, url):
     _, js_args = js_runtime()
     args = exe + [
         "--newline", "--no-playlist", "--no-mtime", "--encoding", "utf-8",
-        "-f", "bestaudio/best",
+        "-f", "bestaudio[ext=webm]/bestaudio/best",  # Opus/WebM: very long uploads can be opened in pieces
         "--write-info-json",
         "--progress-template",
         "download:TBPROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
@@ -315,12 +320,10 @@ def fetch_media(job, url):
     job.state = "done"
 
 
-def install_ytdlp(job):
-    os.makedirs(TOOLS_DIR, exist_ok=True)
-    dest = os.path.join(TOOLS_DIR, "yt-dlp.exe")
+def download_to(job, url, dest):
+    """Download url to dest with progress on the job. False if cancelled."""
     tmp = dest + ".download"
-    job.phase = "Downloading yt-dlp"
-    req = urllib.request.Request(YTDLP_URL, headers={"User-Agent": "TrimBench/" + VERSION})
+    req = urllib.request.Request(url, headers={"User-Agent": "TrimBench/" + VERSION})
     with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)
         got = 0
@@ -337,13 +340,52 @@ def install_ytdlp(job):
                 job.detail = f"{got / 1048576:.1f} of {total / 1048576:.1f} MB"
     if job.state == "cancelled":
         os.remove(tmp)
-        return
+        return False
     os.replace(tmp, dest)
-    job.phase = "Checking yt-dlp"
-    ver = tool_version([dest], refresh=True)
-    if not ver:
-        raise RuntimeError("yt-dlp was downloaded but would not start")
-    job.result = {"version": ver}
+    return True
+
+
+def youtube_needs():
+    return {"ytdlp": not find_ytdlp(), "js": js_runtime()[0] is None}
+
+
+def install_ytdlp(job):
+    """Set up YouTube downloads: get yt-dlp, and Deno when the PC has no JavaScript runtime."""
+    os.makedirs(TOOLS_DIR, exist_ok=True)
+    need = youtube_needs()
+    steps = [k for k in ("ytdlp", "js") if need[k]]
+    for n, step in enumerate(steps, 1):
+        of = f" ({n} of {len(steps)})" if len(steps) > 1 else ""
+        job.percent = 0
+        if step == "ytdlp":
+            job.phase = "Downloading yt-dlp" + of
+            dest = os.path.join(TOOLS_DIR, "yt-dlp.exe")
+            if not download_to(job, YTDLP_URL, dest):
+                return
+            job.phase = "Checking yt-dlp"
+            job.percent = None
+            if not tool_version([dest], refresh=True):
+                raise RuntimeError("yt-dlp was downloaded but would not start")
+        else:
+            job.phase = "Downloading Deno, which reads YouTube pages" + of
+            archive = os.path.join(TOOLS_DIR, "deno.zip")
+            if not download_to(job, DENO_URL, archive):
+                return
+            job.phase = "Unpacking Deno"
+            job.percent = None
+            dest = os.path.join(TOOLS_DIR, "deno.exe")
+            with zipfile.ZipFile(archive) as z:
+                member = next((m for m in z.namelist() if os.path.basename(m).lower() == "deno.exe"), None)
+                if not member:
+                    raise RuntimeError("the Deno download didn't contain deno.exe")
+                with z.open(member) as src, open(dest + ".tmp", "wb") as out:
+                    shutil.copyfileobj(src, out, 1 << 20)
+            os.replace(dest + ".tmp", dest)
+            os.remove(archive)
+            if not tool_version([dest], refresh=True):
+                raise RuntimeError("Deno was downloaded but would not start")
+    exe = find_ytdlp()
+    job.result = {"version": tool_version(exe) if exe else None, "js_runtime": js_runtime()[0]}
     job.phase = "Installed"
     job.state = "done"
 
@@ -514,10 +556,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             exe = find_ytdlp()
             runtime, _ = js_runtime()
+            needs = youtube_needs()
             return self.send_json({
                 "version": VERSION,
                 "ytdlp": {"path": exe[0], "version": tool_version(exe)} if exe else None,
                 "js_runtime": runtime,
+                "needs": needs,
                 "output_dir": CONFIG["output_dir"],
             })
         m = re.fullmatch(r"/api/job/([0-9a-f]{12})", path)
@@ -631,13 +675,36 @@ class Handler(BaseHTTPRequestHandler):
 _dialog_lock = threading.Lock()
 
 
+PICK_FOLDER_PS = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
+$owner.Show()
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Choose where Trim Bench saves songs'
+$d.ShowNewFolderButton = $true
+if ($env:TB_START -and (Test-Path $env:TB_START)) { $d.SelectedPath = $env:TB_START }
+$r = $d.ShowDialog($owner)
+$owner.Close()
+if ($r -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  [Console]::Out.Write($d.SelectedPath)
+}
+"""
+
+
 def choose_folder(initial):
     with _dialog_lock:
         try:
             import tkinter as tk
             from tkinter import filedialog
         except ImportError:
-            return None
+            # the bundled Python has no tkinter: use Windows' own folder picker instead
+            env = dict(os.environ, TB_START=initial or "")
+            out = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+                                  "-Command", PICK_FOLDER_PS], capture_output=True, env=env,
+                                 creationflags=NO_WINDOW)
+            path = out.stdout.decode("utf-8", "replace").strip()
+            return path or None
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)

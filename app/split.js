@@ -40,40 +40,125 @@
     if (onProgress) onProgress(1);
   }
 
-  /* ------------------------------------------- pass 1: peaks + envelope */
+  /* ------------- one streaming pass: peaks, loudness envelope, sound fingerprints */
+  // src is an AudioBuffer-like object (getChannelData) or a long-recording source
+  // with pieces(seconds) that yields consecutive decoded chunks. Nothing here needs
+  // the whole recording in memory at once.
   const BS0 = 256, LEVEL_F = 16;
 
-  async function prepare(buf, onProgress, isCancelled) {
-    const sr = buf.sampleRate, n = buf.length, nch = buf.numberOfChannels;
+  async function* bufferPieces(buf) {
     const ch = [];
-    for (let c = 0; c < nch; c++) ch.push(buf.getChannelData(c));
-    const nb = Math.max(1, Math.ceil(n / BS0));
-    const mn = new Float32Array(nb), mx = new Float32Array(nb);
+    for (let c = 0; c < buf.numberOfChannels; c++) ch.push(buf.getChannelData(c));
+    yield { channels: ch };
+  }
+
+  async function prepare(src, onProgress, isCancelled) {
+    const sr = src.sampleRate, nch = src.numberOfChannels;
+    const nEst = src.length;
+    const nb = Math.ceil(nEst / BS0) + 64;
+    let mn = new Float32Array(nb), mx = new Float32Array(nb);
     const hop = Math.max(1, Math.round(sr * 0.02));
-    const ne = Math.max(1, Math.ceil(n / hop));
-    const env = new Float32Array(ne);
-    const L = ch[0], R = nch > 1 ? ch[1] : null, inv = 1 / nch;
+    let env = new Float32Array(Math.ceil(nEst / hop) + 64);
     let b = 0, kb = 0, lo = Infinity, hi = -Infinity, e = 0, ke = 0, acc = 0;
 
-    await sliced(n, 1 << 18, (i0, i1) => {
-      for (let i = i0; i < i1; i++) {
-        let v;
-        if (nch === 2) v = (L[i] + R[i]) * 0.5;
-        else if (nch === 1) v = L[i];
-        else { v = 0; for (let c = 0; c < nch; c++) v += ch[c][i]; v *= inv; }
-        if (v !== v) v = 0; // NaN guard: one bad sample would poison every running sum
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-        if (++kb === BS0) { mn[b] = lo; mx[b] = hi; b++; kb = 0; lo = Infinity; hi = -Infinity; }
-        acc += v * v;
-        if (++ke === hop) { env[e++] = acc / hop; acc = 0; ke = 0; }
+    // sound fingerprints, from a mono stream decimated to ~11 kHz
+    const dec = Math.max(1, Math.round(sr / 11025)), srd = sr / dec;
+    const N = 2048, H = 0.25, NB = 24, D = NB + 12;
+    const nf = Math.max(1, Math.floor(nEst / sr / H));
+    const fLo = 60, fHi = Math.min(5000, srd * 0.45);
+    const bandOf = new Int16Array(N / 2).fill(-1), pcOf = new Int8Array(N / 2).fill(-1);
+    for (let k = 1; k < N / 2; k++) {
+      const f = k * srd / N;
+      if (f >= fLo && f < fHi) bandOf[k] = Math.min(NB - 1, Math.floor(NB * Math.log(f / fLo) / Math.log(fHi / fLo)));
+      if (f >= 80 && f <= 2000) pcOf[k] = ((Math.round(69 + 12 * Math.log2(f / 440)) % 12) + 12) % 12;
+    }
+    const win = new Float32Array(N);
+    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+    const fft = makeFFT(N), re = new Float64Array(N), im = new Float64Array(N);
+    const feat = new Float32Array(nf * D), rms = new Float32Array(nf);
+    const band = new Float64Array(NB), chroma = new Float64Array(12);
+    let ring = new Float32Array(1 << 17), rStart = 0, rLen = 0, dAcc = 0, dK = 0, f = 0;
+    const frameStart = (k) => Math.round((k + 0.5) * H * srd) - (N >> 1);
+
+    function doFrame(k) {
+      const s0 = frameStart(k);
+      let pw = 0;
+      for (let m = 0; m < N; m++) {
+        const j = s0 + m - rStart;
+        const v = j >= 0 && j < rLen ? ring[j] : 0;
+        pw += v * v;
+        re[m] = v * win[m]; im[m] = 0;
       }
-    }, onProgress, isCancelled);
-    if (kb) { mn[b] = lo; mx[b] = hi; }
-    if (ke) env[e] = acc / ke;
+      rms[k] = 10 * Math.log10(pw / N + 1e-10);
+      fft(re, im);
+      band.fill(0); chroma.fill(0);
+      for (let q = 1; q < N / 2; q++) {
+        const p = re[q] * re[q] + im[q] * im[q];
+        const bi = bandOf[q];
+        if (bi >= 0) band[bi] += p;
+        const pc = pcOf[q];
+        if (pc >= 0) chroma[pc] += Math.sqrt(p);
+      }
+      const o = k * D;
+      let mean = 0;
+      for (let q = 0; q < NB; q++) { const v = Math.log10(band[q] + 1e-12); feat[o + q] = v; mean += v; }
+      mean /= NB;
+      for (let q = 0; q < NB; q++) feat[o + q] -= mean; // spectral shape only: fades don't count
+      let cs = 0;
+      for (let q = 0; q < 12; q++) cs += chroma[q];
+      for (let q = 0; q < 12; q++) feat[o + NB + q] = cs > 0 ? chroma[q] / cs : 0;
+    }
+    function frames() {
+      while (f < nf && frameStart(f) + N <= rStart + rLen) doFrame(f++);
+    }
+    function pushD(v) {
+      if (rLen === ring.length) {
+        const keep = Math.max(rStart, f < nf ? frameStart(f) : rStart + rLen);
+        const drop = Math.min(rLen, keep - rStart);
+        if (drop > 0) { ring.copyWithin(0, drop, rLen); rLen -= drop; rStart += drop; }
+        if (rLen === ring.length) { const g = new Float32Array(ring.length * 2); g.set(ring); ring = g; }
+      }
+      ring[rLen++] = v;
+    }
+
+    const inv = 1 / nch;
+    let total = 0;
+    const it = src.pieces ? src.pieces(60) : bufferPieces(src);
+    for await (const piece of it) {
+      const ch = piece.channels, len = ch[0].length, L = ch[0], R = nch > 1 ? ch[1] : null;
+      const base = total;
+      await sliced(len, 1 << 16, (i0, i1) => {
+        for (let i = i0; i < i1; i++) {
+          let v;
+          if (nch === 2) v = (L[i] + R[i]) * 0.5;
+          else if (nch === 1) v = L[i];
+          else { v = 0; for (let c = 0; c < nch; c++) v += ch[c][i]; v *= inv; }
+          if (v !== v) v = 0; // NaN guard: one bad sample would poison every running sum
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+          if (++kb === BS0) {
+            if (b >= mn.length) { const g1 = new Float32Array(mn.length * 2), g2 = new Float32Array(mn.length * 2); g1.set(mn); g2.set(mx); mn = g1; mx = g2; }
+            mn[b] = lo; mx[b] = hi; b++; kb = 0; lo = Infinity; hi = -Infinity;
+          }
+          acc += v * v;
+          if (++ke === hop) {
+            if (e >= env.length) { const g = new Float32Array(env.length * 2); g.set(env); env = g; }
+            env[e++] = acc / hop; acc = 0; ke = 0;
+          }
+          dAcc += v;
+          if (++dK === dec) { pushD(dAcc / dec); dAcc = 0; dK = 0; }
+        }
+        frames();
+      }, onProgress && nEst ? (p) => onProgress(Math.min(1, (base + p * len) / nEst)) : null, isCancelled);
+      total += len;
+    }
+    while (f < nf) doFrame(f++); // the last frames run past the end: zero padded
+    if (kb) { if (b >= mn.length) { const g1 = new Float32Array(b + 1), g2 = new Float32Array(b + 1); g1.set(mn); g2.set(mx); mn = g1; mx = g2; } mn[b] = lo; mx[b] = hi; b++; }
+    if (ke) { if (e >= env.length) { const g = new Float32Array(e + 1); g.set(env); env = g; } env[e++] = acc / ke; }
+    mn = mn.slice(0, Math.max(1, b)); mx = mx.slice(0, Math.max(1, b)); env = env.slice(0, Math.max(1, e));
 
     let peak = 0;
-    for (let i = 0; i < nb; i++) { const a = Math.max(-mn[i], mx[i]); if (a > peak) peak = a; }
+    for (let i = 0; i < mn.length; i++) { const a = Math.max(-mn[i], mx[i]); if (a > peak) peak = a; }
     const levels = [{ bs: BS0, min: mn, max: mx }];
     while (levels[levels.length - 1].min.length > 1024) {
       const p = levels[levels.length - 1], m = Math.ceil(p.min.length / LEVEL_F);
@@ -88,7 +173,9 @@
       }
       levels.push({ bs: p.bs * LEVEL_F, min: a, max: z });
     }
-    return { sr, n, duration: n / sr, levels, env, envHop: hop / sr, peak };
+    const prep = { sr, n: total, duration: total / sr, levels, env, envHop: hop / sr, peak };
+    prep._feat = { nf, D, NB, hop: H, feat, rms };
+    return prep;
   }
 
   /* ---------------------------------------------- loudness bookkeeping */
@@ -169,65 +256,8 @@
     };
   }
 
-  async function analyze(buf, prep, onProgress, isCancelled) {
-    if (prep._feat) return prep._feat;
-    const sr = buf.sampleRate, n = buf.length, nch = buf.numberOfChannels;
-    const ch = [];
-    for (let c = 0; c < nch; c++) ch.push(buf.getChannelData(c));
-    const dec = Math.max(1, Math.round(sr / 11025)), srd = sr / dec;
-    const N = 2048, H = 0.25, NB = 24, D = NB + 12;
-    const nf = Math.max(1, Math.floor(prep.duration / H));
-    const fLo = 60, fHi = Math.min(5000, srd * 0.45);
-    const bandOf = new Int16Array(N / 2).fill(-1), pcOf = new Int8Array(N / 2).fill(-1);
-    for (let k = 1; k < N / 2; k++) {
-      const f = k * srd / N;
-      if (f >= fLo && f < fHi) bandOf[k] = Math.min(NB - 1, Math.floor(NB * Math.log(f / fLo) / Math.log(fHi / fLo)));
-      if (f >= 80 && f <= 2000) pcOf[k] = ((Math.round(69 + 12 * Math.log2(f / 440)) % 12) + 12) % 12;
-    }
-    const win = new Float32Array(N);
-    for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
-    const fft = makeFFT(N), re = new Float64Array(N), im = new Float64Array(N);
-    const feat = new Float32Array(nf * D), rms = new Float32Array(nf);
-    const band = new Float64Array(NB), chroma = new Float64Array(12);
-    const norm = 1 / (dec * nch), span = N * dec;
-
-    await sliced(nf, 32, (f0, f1) => {
-      for (let f = f0; f < f1; f++) {
-        const s0 = Math.round((f + 0.5) * H * sr) - (span >> 1);
-        let pw = 0;
-        for (let m = 0; m < N; m++) {
-          const base = s0 + m * dec;
-          let v = 0;
-          if (base >= 0 && base + dec <= n) {
-            for (let c = 0; c < nch; c++) { const a = ch[c]; for (let d = 0; d < dec; d++) v += a[base + d]; }
-            v *= norm;
-            if (v !== v) v = 0;
-          }
-          pw += v * v;
-          re[m] = v * win[m]; im[m] = 0;
-        }
-        rms[f] = 10 * Math.log10(pw / N + 1e-10);
-        fft(re, im);
-        band.fill(0); chroma.fill(0);
-        for (let k = 1; k < N / 2; k++) {
-          const p = re[k] * re[k] + im[k] * im[k];
-          const bi = bandOf[k];
-          if (bi >= 0) band[bi] += p;
-          const pc = pcOf[k];
-          if (pc >= 0) chroma[pc] += Math.sqrt(p);
-        }
-        const o = f * D;
-        let mean = 0;
-        for (let k = 0; k < NB; k++) { const v = Math.log10(band[k] + 1e-12); feat[o + k] = v; mean += v; }
-        mean /= NB;
-        for (let k = 0; k < NB; k++) feat[o + k] -= mean; // spectral shape only: fades don't count
-        let cs = 0;
-        for (let k = 0; k < 12; k++) cs += chroma[k];
-        for (let k = 0; k < 12; k++) feat[o + NB + k] = cs > 0 ? chroma[k] / cs : 0;
-      }
-    }, onProgress, isCancelled);
-
-    prep._feat = { nf, D, NB, hop: H, feat, rms };
+  // Features are computed during prepare(); kept for older callers.
+  async function analyze(buf, prep) {
     return prep._feat;
   }
 

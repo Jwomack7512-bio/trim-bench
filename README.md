@@ -17,14 +17,15 @@ What the installer does:
 
 Uninstalling leaves your exported songs alone.
 
-How the installed app opens depends on the PC:
+The installer carries its own copy of Python (the official embeddable Python from python.org). Nothing else needs to be installed on the PC. Everything works:
 
-| The PC has | Trim Bench opens… | What works |
-| --- | --- | --- |
-| Python 3.8+ | through its helper | everything, including YouTube links (YouTube also needs Node.js) and saving straight into `Music\Trim Bench` |
-| no Python | in **offline mode**, as an Edge/Chrome app window | everything except YouTube links. Exports go into a folder you pick once (*Export → Choose a folder…*), or to Downloads |
+- **YouTube links:** the first link asks once to download what's needed.
+  - yt-dlp, about 25 MB.
+  - Deno, about 45 MB, only if the PC has no Node.js. yt-dlp uses it to read YouTube pages.
+- **Saving:** songs go straight into `Music\Trim Bench`.
+- **Offline:** everything except fetching links works without internet.
 
-Run the installer again after installing Python to switch modes. To force offline mode, run `install.ps1 -Offline`. Reinstalling keeps yt-dlp and your export-folder setting.
+Reinstalling keeps the downloaded tools and your export-folder setting. To skip the helper and use offline mode, run `install.ps1 -Offline`.
 
 ## Running from this folder
 
@@ -40,6 +41,12 @@ Paste a link in the box at the top and press Enter.
 - **What's downloaded:** only the audio.
 - **When a link stops working:** use *☰ → Update YouTube downloader*. YouTube changes often, and yt-dlp keeps up with it.
 - **Chapters:** if the video has chapters, or a track list with timestamps in its description, Trim Bench uses them to split the songs right away.
+
+## Very long recordings
+
+Opening a 2-hour upload all at once needs about 3 GB of memory, more than a browser window gets. So recordings longer than 45 minutes in WebM/Opus format are read a piece at a time, and that's the format YouTube links come in. Playing, viewing and exporting only decode the minutes they need, and everything works the same as for short files.
+
+Long files in other formats (MP3, M4A…) still have to open in one piece. Around an hour or more, that can fail.
 
 ## Splitting a long upload into songs
 
@@ -109,7 +116,11 @@ History keeps the 25 most recent recordings, on this computer only. Larger files
 python installer/build.py
 ```
 
-This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with IExpress (part of Windows), and `dist/TrimBench-2.0-Windows.zip`. `dist/` is not committed.
+This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with IExpress (part of Windows), and `dist/TrimBench-2.0-Windows.zip`.
+
+- **Bundled Python:** both carry the official embeddable Python 3.14 from python.org. It's downloaded once into `installer/.cache`, and its Python Software Foundation signature is checked.
+- **Without Python:** `--no-python` makes a small package that relies on the PC's own Python.
+- **Not committed:** `dist/` and `installer/.cache/`.
 
 ## Files
 
@@ -117,10 +128,10 @@ This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with 
 | --- | --- |
 | `Trim Bench.pyw` | launcher |
 | `trim_bench.py` | local helper: serves the app on 127.0.0.1, runs yt-dlp, saves exports (Python 3.8+, standard library only) |
-| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector, `history.js` the History storage |
+| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector, `history.js` the History storage, `longaudio.js` reads long WebM/Opus recordings in pieces |
 | `app/vendor/lame.min.js` | lamejs 1.2.1 MP3 encoder (LGPL, from the LAME project, lame.sourceforge.net). See `LAMEJS-LICENSE.txt` |
 | `installer/` | `install.ps1`, `uninstall.ps1`, `Install Trim Bench.cmd`, the icon, and `build.py` |
-| `tools/` | yt-dlp.exe, once installed (not committed) |
+| `tools/` | yt-dlp.exe and, if needed, deno.exe, once YouTube is set up (not committed) |
 | `cache/` | downloaded audio, cleared after 2 days |
 | `config.json` | your export folder, once changed |
 | `tests/` | `node tests/split_test.js` (song detector on generated compilations), `node tests/offline_check.js` (offline mode in headless Edge) |
