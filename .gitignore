@@ -1,0 +1,14 @@
+# yt-dlp is downloaded by the app on first use (about 25 MB); don't commit it
+tools/
+# downloaded audio and local settings
+cache/
+config.json
+trim-bench.log
+# Python
+__pycache__/
+*.pyc
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="trim-bench-helper" content="">
+<title>Trim Bench</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="var(--accent)" stroke="none"/><path d="M6 12v0M8.5 9v6M11 6.5v11M13.5 9.5v5M16 8v8M18.5 11v2" stroke="var(--accent-ink)" stroke-width="1.8"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4L19 12z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M19 5.5v13L9 12z" fill="currentColor"/></symbol>
+    <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><path d="M4 7h5l3 5-3 5H4"/><path d="M20 7h-5l-3 5 3 5h5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6M11 8v6"/></symbol>
+    <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M8 11h6"/></symbol>
+    <symbol id="i-zoom-sel" viewBox="0 0 24 24"><path d="M7 4H4v16h3M17 4h3v16h-3"/><path d="M9 12h6"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H7l-4 8z"/><path d="M3 18l3.5-8H22l-3.5 8z"/></symbol>
+    <symbol id="i-hear-in" viewBox="0 0 24 24"><path d="M5 5v14"/><path d="M9 7v10l8-5z" fill="currentColor"/></symbol>
+    <symbol id="i-hear-out" viewBox="0 0 24 24"><path d="M19 5v14"/><path d="M6 7v10l8-5z" fill="currentColor"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-bracket-in" viewBox="0 0 24 24"><path d="M10 4H6v16h4"/><path d="M14 12h6M17 9l3 3-3 3"/></symbol>
+    <symbol id="i-bracket-out" viewBox="0 0 24 24"><path d="M14 4h4v16h-4"/><path d="M10 12H4M7 9l-3 3 3 3"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app">
+  <!-- ======================================================== toolbar -->
+  <header class="toolbar">
+    <div class="brand"><svg class="logo"><use href="#i-logo"/></svg><span>Trim Bench</span></div>
+    <button class="tbtn" id="btnOpen" title="Open an audio or video file (Ctrl+O)"><svg><use href="#i-open"/></svg><span>Open file</span></button>
+    <form class="urlbox" id="urlForm" autocomplete="off">
+      <svg><use href="#i-link"/></svg>
+      <input id="urlInput" type="text" placeholder="Paste a YouTube link and press Enter" spellcheck="false" aria-label="YouTube link">
+      <button type="submit" class="tbtn primary" id="btnFetch">Get audio</button>
+    </form>
+    <div class="seg" role="tablist" aria-label="Mode">
+      <button role="tab" data-mode="split" id="modeSplit" title="Cut a long recording into separate songs">Split into songs</button>
+      <button role="tab" data-mode="trim" id="modeTrim" title="Keep or remove one section">Single trim</button>
+    </div>
+    <div class="spacer"></div>
+    <button class="ibtn" id="btnUndo" title="Undo (Ctrl+Z)" disabled><svg><use href="#i-undo"/></svg></button>
+    <button class="ibtn" id="btnRedo" title="Redo (Ctrl+Y)" disabled><svg><use href="#i-redo"/></svg></button>
+    <div class="menuwrap">
+      <button class="ibtn" id="btnMenu" title="More" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+      <div class="menu" id="menu" role="menu" hidden>
+        <button role="menuitem" data-cmd="open">Open file…<kbd>Ctrl+O</kbd></button>
+        <button role="menuitem" data-cmd="demo">Load demo compilation</button>
+        <hr>
+        <button role="menuitem" data-cmd="keep-source" data-needs="helper source-yt">Save the downloaded audio</button>
+        <button role="menuitem" data-cmd="open-folder" data-needs="helper">Open export folder</button>
+        <button role="menuitem" data-cmd="choose-folder" data-needs="helper">Change export folder…</button>
+        <button role="menuitem" data-cmd="update-ytdlp" data-needs="helper">Update YouTube downloader</button>
+        <hr>
+        <button role="menuitem" data-cmd="theme">Theme: <span id="themeName">Dark</span></button>
+        <button role="menuitem" data-cmd="keys">Keyboard shortcuts<kbd>?</kbd></button>
+        <button role="menuitem" data-cmd="about">About Trim Bench</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================== source bar -->
+  <section class="sourcebar">
+    <div class="srcname" id="srcName"><b>No recording loaded</b></div>
+    <dl class="srcmeta">
+      <div><dt>Length</dt><dd id="mDur">—</dd></div>
+      <div><dt>Rate</dt><dd id="mRate">—</dd></div>
+      <div><dt>Channels</dt><dd id="mCh">—</dd></div>
+      <div><dt>Output</dt><dd id="mOut">—</dd></div>
+    </dl>
+  </section>
+
+  <!-- ========================================================= editor -->
+  <section class="editor" id="editor">
+    <canvas class="overview" id="ov" title="Overview — click or drag to move around"></canvas>
+    <div class="wave" id="wave">
+      <canvas id="cv"></canvas>
+      <div class="welcome" id="welcome">
+        <svg class="big"><use href="#i-logo"/></svg>
+        <h1>Open a recording to get started</h1>
+        <p>Drop an audio or video file anywhere in this window, or paste a YouTube link in the box above.<br>
+           Long uploads with many songs are split into separate tracks automatically.</p>
+        <div class="row">
+          <button class="tbtn primary" id="wOpen"><svg><use href="#i-open"/></svg>Open file…</button>
+          <button class="tbtn" id="wDemo">Try the demo compilation</button>
+        </div>
+      </div>
+      <div class="busy" id="busy" hidden>
+        <div class="busybox">
+          <div class="spinner"></div>
+          <div class="busytext"><b id="busyTitle">Working…</b><span id="busyDetail"></span></div>
+          <div class="bar"><i id="busyBar"></i></div>
+          <button class="tbtn sm" id="busyCancel" hidden>Cancel</button>
+        </div>
+      </div>
+      <div class="drophint" id="dropHint" hidden><span>Drop to open</span></div>
+    </div>
+  </section>
+
+  <!-- ====================================================== transport -->
+  <div class="transport">
+    <button class="ibtn" id="btnHome" title="Go to start (Home)"><svg><use href="#i-home"/></svg></button>
+    <button class="ibtn play" id="btnPlay" title="Play / pause (Space)"><svg><use href="#i-play"/></svg></button>
+    <button class="ibtn" id="btnStop" title="Stop (Esc)"><svg><use href="#i-stop"/></svg></button>
+    <div class="lcd" title="Playhead position"><span id="lcdTime">0:00.000</span><small id="lcdTotal">/ 0:00</small></div>
+    <div class="vsep"></div>
+    <button class="tbtn" id="btnSetIn" title="Move the start of the selected song to the playhead ( [ )"><svg><use href="#i-bracket-in"/></svg><span>Start here</span></button>
+    <button class="tbtn" id="btnSetOut" title="Move the end of the selected song to the playhead ( ] )"><svg><use href="#i-bracket-out"/></svg><span>End here</span></button>
+    <button class="tbtn split-only" id="btnSplitHere" title="Cut the song in two at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split at playhead</span></button>
+    <div class="spacer"></div>
+    <span class="hover" id="hoverTime"></span>
+    <button class="ibtn" id="btnZoomOut" title="Zoom out (−)"><svg><use href="#i-zoom-out"/></svg></button>
+    <button class="ibtn" id="btnZoomIn" title="Zoom in (+)"><svg><use href="#i-zoom-in"/></svg></button>
+    <button class="ibtn" id="btnZoomSel" title="Zoom to the selected song (Z)"><svg><use href="#i-zoom-sel"/></svg></button>
+    <button class="ibtn" id="btnZoomFit" title="Show the whole recording (F)"><svg><use href="#i-fit"/></svg></button>
+  </div>
+
+  <div class="splitter" id="splitter" title="Drag to resize"></div>
+
+  <!-- ========================================================= panels -->
+  <section class="panels" id="panels">
+    <!-- songs list (split mode) -->
+    <div class="panel songs split-only">
+      <div class="phead">
+        <h2>Songs <span class="count" id="songCount"></span></h2>
+        <div class="pactions">
+          <button class="tbtn sm" id="btnMerge" title="Join the selected song with the next one (M)"><svg><use href="#i-merge"/></svg>Merge with next</button>
+          <button class="tbtn sm" id="btnRemove" title="Remove the selected song from the list (Delete)"><svg><use href="#i-trash"/></svg>Remove</button>
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table class="songtable">
+          <thead><tr><th class="c-inc" title="Export this song">✓</th><th class="c-n">#</th><th class="c-title">Title</th><th class="c-t">Start</th><th class="c-t">End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
+          <tbody id="songBody"></tbody>
+        </table>
+        <div class="tableempty" id="songsEmpty">
+          <p><b>No songs marked yet.</b></p>
+          <p>Use <b>Find songs</b> to detect them, or press <kbd>S</kbd> while playing to cut at the playhead.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- auto split (split mode) -->
+    <div class="panel find split-only">
+      <h2>Find songs</h2>
+      <div class="field">
+        <label for="optCount">How many songs?</label>
+        <div class="countrow">
+          <input id="optCount" type="number" min="1" max="99" placeholder="Auto" inputmode="numeric">
+          <span class="hint" id="countHint">Leave empty to guess. Enter it if you know it — results are much better.</span>
+        </div>
+      </div>
+      <div class="field two">
+        <div>
+          <label for="optMin">Shortest song</label>
+          <select id="optMin">
+            <option value="20">20 s</option><option value="30">30 s</option><option value="45" selected>45 s</option>
+            <option value="60">1 min</option><option value="90">1.5 min</option><option value="120">2 min</option>
+          </select>
+        </div>
+        <div id="sensWrap">
+          <label for="optSens">Sensitivity</label>
+          <input id="optSens" type="range" min="0" max="1" step="0.05" value="0.5">
+        </div>
+      </div>
+      <button class="tbtn primary wide" id="btnFind"><svg><use href="#i-spark"/></svg>Find songs</button>
+      <div class="orline"><span>or use a track list</span></div>
+      <div class="row2">
+        <button class="tbtn" id="btnChapters" title="Use the chapter marks from the YouTube video" disabled><svg><use href="#i-bookmark"/></svg>YouTube chapters</button>
+        <button class="tbtn" id="btnTracklist" title="Paste timestamps or song names from the video description"><svg><use href="#i-list"/></svg>Paste track list…</button>
+      </div>
+      <label class="check"><input type="checkbox" id="optSnap" checked><span>Nudge track-list times to the nearest quiet spot</span></label>
+    </div>
+
+    <!-- selection (trim mode) -->
+    <div class="panel trimsel trim-only">
+      <h2>Selection</h2>
+      <div class="times">
+        <div class="field"><label for="tIn">Start</label><input id="tIn" class="time" spellcheck="false"></div>
+        <div class="field"><label for="tOut">End</label><input id="tOut" class="time" spellcheck="false"></div>
+        <div class="field"><span class="lbl">Length</span><span class="ro" id="selLen">0:00.000</span></div>
+      </div>
+      <div class="seg wide" role="radiogroup" aria-label="What to cut">
+        <button role="radio" data-trim="keep" id="trimKeep">Keep selection</button>
+        <button role="radio" data-trim="delete" id="trimDel">Remove selection</button>
+      </div>
+      <p class="hint" id="trimHint"></p>
+      <div class="row2">
+        <button class="tbtn" id="btnPlaySel"><svg><use href="#i-play"/></svg>Play selection</button>
+        <button class="tbtn" id="btnPlayResult"><svg><use href="#i-play"/></svg>Preview result</button>
+        <button class="tbtn" id="btnSelAll">Select all</button>
+      </div>
+      <p class="hint">Drag across the waveform to select. Drag the amber edges to adjust.</p>
+    </div>
+
+    <!-- export (both modes) -->
+    <div class="panel export">
+      <h2>Export</h2>
+      <div class="field two">
+        <div><label for="tagArtist">Artist</label><input id="tagArtist" spellcheck="false"></div>
+        <div><label for="tagYear">Year</label><input id="tagYear" spellcheck="false" inputmode="numeric" maxlength="4"></div>
+      </div>
+      <div class="field"><label for="tagAlbum" id="tagAlbumLbl">Album</label><input id="tagAlbum" spellcheck="false"></div>
+      <div class="field two">
+        <div>
+          <label for="optFormat">Format</label>
+          <select id="optFormat">
+            <option value="mp3-320">MP3 · 320 kbps</option>
+            <option value="mp3-256">MP3 · 256 kbps</option>
+            <option value="mp3-192" selected>MP3 · 192 kbps</option>
+            <option value="mp3-128">MP3 · 128 kbps</option>
+            <option value="wav">WAV · 16-bit</option>
+          </select>
+        </div>
+        <div>
+          <label for="optFade">Edges</label>
+          <select id="optFade">
+            <option value="0.005" selected>Click-free (5 ms)</option>
+            <option value="0.5">Fade 0.5 s</option>
+            <option value="1.5">Fade 1.5 s</option>
+            <option value="3">Fade 3 s</option>
+            <option value="0">Hard cut</option>
+          </select>
+        </div>
+      </div>
+      <div class="dest" id="dest">
+        <span class="lbl">Save to</span>
+        <span class="path" id="destPath">Your Downloads folder</span>
+        <button class="linkbtn" id="destChange" hidden>Change…</button>
+      </div>
+      <div class="exportrow">
+        <button class="tbtn primary wide" id="btnExport"><svg><use href="#i-export"/></svg><span id="exportLabel">Export</span></button>
+        <button class="tbtn" id="btnOpenFolder" hidden title="Open the folder in Explorer"><svg><use href="#i-folder"/></svg></button>
+      </div>
+      <p class="note" id="exportNote"></p>
+    </div>
+  </section>
+
+  <!-- ===================================================== status bar -->
+  <footer class="statusbar">
+    <span class="msg" id="statusMsg">Ready</span>
+    <span class="sprog" id="statusProg" hidden><i></i></span>
+    <span class="spacer"></span>
+    <span class="tip" id="statusTip">Scroll to zoom · Shift+scroll to move · Space to play</span>
+    <span class="helper" id="statusHelper"></span>
+  </footer>
+</div>
+
+<input type="file" id="fileInput" accept="audio/*,video/*,.m4a,.flac,.opus,.mkv,.webm,.ogg,.mp3,.wav,.aac" hidden>
+
+<!-- ========================================================== dialogs -->
+<dialog id="dlgTracklist" class="dlg">
+  <form method="dialog">
+    <h3>Paste a track list</h3>
+    <p class="hint">Copy the list from the video description or a comment. Lines with times like <code>0:00 Song name</code> or <code>Song name (3:45)</code> work. A list of names only renames the songs you already have, in order.</p>
+    <textarea id="tlText" rows="10" spellcheck="false" placeholder="0:00 First song&#10;3:41 Second song&#10;7:02 Third song"></textarea>
+    <div class="tlkind" id="tlKindRow" hidden>
+      <span>The times are</span>
+      <label><input type="radio" name="tlkind" value="starts" checked> start times</label>
+      <label><input type="radio" name="tlkind" value="lengths"> song lengths</label>
+    </div>
+    <p class="note" id="tlPreview">Nothing recognised yet.</p>
+    <div class="dlgbtns">
+      <button class="tbtn" value="cancel">Cancel</button>
+      <button class="tbtn primary" id="tlApply" value="apply" disabled>Apply</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgYtdlp" class="dlg">
+  <form method="dialog">
+    <h3 id="ytTitle">Set up YouTube downloads</h3>
+    <p id="ytBody">Trim Bench uses <b>yt-dlp</b>, a free open-source downloader, to get the audio from YouTube links. It's a single file (about 25&nbsp;MB) from the official yt-dlp releases on GitHub, saved in Trim Bench's <code>tools</code> folder.</p>
+    <p class="hint">Only download things you have the right to use.</p>
+    <div class="dlgbtns">
+      <button class="tbtn" value="cancel">Not now</button>
+      <button class="tbtn primary" id="ytInstall" value="install">Download yt-dlp</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgKeys" class="dlg wide">
+  <form method="dialog">
+    <h3>Keyboard shortcuts</h3>
+    <div class="keys">
+      <div><kbd>Space</kbd><span>Play / pause from the playhead</span></div>
+      <div><kbd>Enter</kbd><span>Play the selected song from its start</span></div>
+      <div><kbd>Home</kbd> <kbd>End</kbd><span>Jump to start / end</span></div>
+      <div><kbd>←</kbd> <kbd>→</kbd><span>Move the playhead 1 s (Shift: 10 s)</span></div>
+      <div><kbd>↑</kbd> <kbd>↓</kbd><span>Select the previous / next song</span></div>
+      <div><kbd>[</kbd> <kbd>]</kbd><span>Set start / end at the playhead</span></div>
+      <div><kbd>S</kbd><span>Split the song at the playhead</span></div>
+      <div><kbd>M</kbd><span>Merge the selected song with the next</span></div>
+      <div><kbd>Delete</kbd><span>Remove the selected song</span></div>
+      <div><kbd>+</kbd> <kbd>−</kbd><span>Zoom in / out</span></div>
+      <div><kbd>Z</kbd> <kbd>F</kbd><span>Zoom to song / show everything</span></div>
+      <div><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd><span>Undo / redo</span></div>
+      <div><kbd>Ctrl+O</kbd><span>Open a file</span></div>
+      <div><kbd>Ctrl+E</kbd><span>Export</span></div>
+      <div><kbd>Scroll</kbd><span>Zoom the waveform at the mouse</span></div>
+      <div><kbd>Shift+Scroll</kbd><span>Move along the waveform</span></div>
+      <div><kbd>Shift+Drag</kbd><span>Mark a new song over a gap</span></div>
+    </div>
+    <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgAbout" class="dlg">
+  <form method="dialog">
+    <h3>Trim Bench 2.0</h3>
+    <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged file.</p>
+    <p class="hint">Decoding, analysis and encoding all happen on this computer. MP3 encoding uses lamejs; YouTube downloads use yt-dlp.</p>
+    <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
+  </form>
+</dialog>
+
+<script src="split.js"></script>
+<script src="demo.js"></script>
+<script src="encode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
