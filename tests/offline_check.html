@@ -1,0 +1,62 @@
+<!doctype html>
+<!-- Checks that Trim Bench works when opened straight from disk (offline mode, file://).
+     Run: node tests/offline_check.js (opens it in headless Edge/Chrome and prints the results)
+     or just open it in Edge/Chrome and read the results. -->
+<html><head><meta charset="utf-8"><title>running</title></head>
+<body><pre id="out">running...</pre>
+<script src="../app/vendor/lame.min.js"></script>
+<script src="../app/split.js"></script>
+<script src="../app/demo.js"></script>
+<script src="../app/encode.js"></script>
+<script>
+(async () => {
+  const res = {};
+  const ok = (k, v) => { res[k] = v; };
+  try {
+    ok("protocol", location.protocol);
+    ok("secureContext", window.isSecureContext);
+    ok("lamejs", typeof lamejs === "function" && typeof lamejs.Mp3Encoder === "function");
+    ok("folderPicker", typeof window.showDirectoryPicker === "function");
+    // IndexedDB (history and the remembered export folder live here)
+    ok("indexedDB", await new Promise((r) => {
+      const q = indexedDB.open("tb-offline-check", 1);
+      q.onupgradeneeded = () => q.result.createObjectStore("kv");
+      q.onerror = () => r("error: " + q.error);
+      q.onsuccess = () => {
+        const tx = q.result.transaction("kv", "readwrite");
+        tx.objectStore("kv").put(new Blob(["x"]), "k");
+        tx.oncomplete = () => r(true);
+        tx.onerror = () => r("error: " + tx.error);
+      };
+    }));
+    // a 2 s stereo tone
+    const sr = 48000, n = sr * 2, L = new Float32Array(n), R = new Float32Array(n);
+    for (let i = 0; i < n; i++) { L[i] = Math.sin(2 * Math.PI * 440 * i / sr) * 0.4; R[i] = L[i]; }
+    // MP3 in a background worker (needs blob workers to run from file://)
+    const w = await TBEncode.mp3Worker(lamejs.toString());
+    ok("mp3Worker", !!w);
+    if (w) {
+      const mp3 = await w.encode({ sampleRate: sr, length: n, channels: [L.slice(), R.slice()] }, 192, { title: "t" });
+      ok("mp3WorkerBytes", mp3.size);
+      w.terminate();
+    }
+    const mp3b = await TBEncode.mp3({ sampleRate: sr, length: n, channels: [L, R] }, 128, { title: "t" });
+    ok("mp3MainThreadBytes", mp3b.size);
+    // decode a WAV at a fixed 48 kHz, as the app does
+    const wav = TBEncode.wav({ sampleRate: 44100, length: 44100, channels: [L.subarray(0, 44100), R.subarray(0, 44100)] });
+    const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await wav.arrayBuffer());
+    ok("decodeRate", buf.sampleRate);
+    ok("decodeSeconds", +buf.duration.toFixed(3));
+    // song detection on the demo compilation
+    const d = TBDemo.generate({ sampleRate: 16000 });
+    const prep = await TBSplit.prepare(d);
+    const feat = await TBSplit.analyze(d, prep);
+    ok("demoSongsFound", TBSplit.detect(prep, feat, { minLen: 45 }).songs.length);
+  } catch (e) {
+    ok("error", String(e && e.stack || e));
+  }
+  document.getElementById("out").textContent = JSON.stringify(res, null, 1);
+  document.title = "done";
+})();
+</script>
+</body></html>

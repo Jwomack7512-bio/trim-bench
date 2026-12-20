@@ -36,6 +36,9 @@
     <symbol id="i-hear-in" viewBox="0 0 24 24"><path d="M5 5v14"/><path d="M9 7v10l8-5z" fill="currentColor"/></symbol>
     <symbol id="i-hear-out" viewBox="0 0 24 24"><path d="M19 5v14"/><path d="M6 7v10l8-5z" fill="currentColor"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-join" viewBox="0 0 24 24"><path d="M3 8h6v8H3zM15 8h6v8h-6z"/><path d="M9 12h6" stroke-dasharray="2 2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-bracket-in" viewBox="0 0 24 24"><path d="M10 4H6v16h4"/><path d="M14 12h6M17 9l3 3-3 3"/></symbol>
     <symbol id="i-bracket-out" viewBox="0 0 24 24"><path d="M14 4h4v16h-4"/><path d="M10 12H4M7 9l-3 3 3 3"/></symbol>
@@ -47,6 +50,7 @@
   <header class="toolbar">
     <div class="brand"><svg class="logo"><use href="#i-logo"/></svg><span>Trim Bench</span></div>
     <button class="tbtn" id="btnOpen" title="Open an audio or video file (Ctrl+O)"><svg><use href="#i-open"/></svg><span>Open file</span></button>
+    <button class="tbtn" id="btnHistory" title="Recordings you worked on before (Ctrl+H)"><svg><use href="#i-clock"/></svg><span>History</span></button>
     <form class="urlbox" id="urlForm" autocomplete="off">
       <svg><use href="#i-link"/></svg>
       <input id="urlInput" type="text" placeholder="Paste a YouTube link and press Enter" spellcheck="false" aria-label="YouTube link">
@@ -67,7 +71,7 @@
         <hr>
         <button role="menuitem" data-cmd="keep-source" data-needs="helper source-yt">Save the downloaded audio</button>
         <button role="menuitem" data-cmd="open-folder" data-needs="helper">Open export folder</button>
-        <button role="menuitem" data-cmd="choose-folder" data-needs="helper">Change export folder…</button>
+        <button role="menuitem" data-cmd="choose-folder" data-needs="folder">Change export folder…</button>
         <button role="menuitem" data-cmd="update-ytdlp" data-needs="helper">Update YouTube downloader</button>
         <hr>
         <button role="menuitem" data-cmd="theme">Theme: <span id="themeName">Dark</span></button>
@@ -101,6 +105,10 @@
         <div class="row">
           <button class="tbtn primary" id="wOpen"><svg><use href="#i-open"/></svg>Open file…</button>
           <button class="tbtn" id="wDemo">Try the demo compilation</button>
+        </div>
+        <div class="recent" id="recent" hidden>
+          <h2>Recent</h2>
+          <ul class="hlist compact" id="recentList"></ul>
         </div>
       </div>
       <div class="busy" id="busy" hidden>
@@ -142,7 +150,8 @@
       <div class="phead">
         <h2>Songs <span class="count" id="songCount"></span></h2>
         <div class="pactions">
-          <button class="tbtn sm" id="btnMerge" title="Join the selected song with the next one (M)"><svg><use href="#i-merge"/></svg>Merge with next</button>
+          <button class="tbtn sm" id="btnMerge" title="Merge the selected song with the next one, keeping everything in between (M)"><svg><use href="#i-merge"/></svg>Merge</button>
+          <button class="tbtn sm" id="btnJoin" title="Combine the selected song with the next one, leaving out whatever plays between them (J)"><svg><use href="#i-join"/></svg>Join</button>
           <button class="tbtn sm" id="btnRemove" title="Remove the selected song from the list (Delete)"><svg><use href="#i-trash"/></svg>Remove</button>
         </div>
       </div>
@@ -192,23 +201,22 @@
 
     <!-- selection (trim mode) -->
     <div class="panel trimsel trim-only">
-      <h2>Selection</h2>
-      <div class="times">
-        <div class="field"><label for="tIn">Start</label><input id="tIn" class="time" spellcheck="false"></div>
-        <div class="field"><label for="tOut">End</label><input id="tOut" class="time" spellcheck="false"></div>
-        <div class="field"><span class="lbl">Length</span><span class="ro" id="selLen">0:00.000</span></div>
-      </div>
+      <div class="h2row"><h2>Sections</h2><button class="tbtn sm" id="btnAddSec" title="Add another section at the playhead"><svg><use href="#i-plus"/></svg>Add section</button></div>
+      <table class="songtable sectable">
+        <thead><tr><th class="c-n">#</th><th>Start</th><th>End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
+        <tbody id="secBody"></tbody>
+      </table>
       <div class="seg wide" role="radiogroup" aria-label="What to cut">
         <button role="radio" data-trim="keep" id="trimKeep">Keep selection</button>
         <button role="radio" data-trim="delete" id="trimDel">Remove selection</button>
       </div>
       <p class="hint" id="trimHint"></p>
       <div class="row2">
-        <button class="tbtn" id="btnPlaySel"><svg><use href="#i-play"/></svg>Play selection</button>
+        <button class="tbtn" id="btnPlaySel"><svg><use href="#i-play"/></svg>Play section</button>
         <button class="tbtn" id="btnPlayResult"><svg><use href="#i-play"/></svg>Preview result</button>
         <button class="tbtn" id="btnSelAll">Select all</button>
       </div>
-      <p class="hint">Drag across the waveform to select. Drag the amber edges to adjust.</p>
+      <p class="hint">Drag across the waveform to select. <b>Shift+drag</b> (or Add section) to mark more parts: kept sections are joined in order into one file. Drag the amber edges to adjust.</p>
     </div>
 
     <!-- export (both modes) -->
@@ -308,8 +316,10 @@
       <div><kbd>↑</kbd> <kbd>↓</kbd><span>Select the previous / next song</span></div>
       <div><kbd>[</kbd> <kbd>]</kbd><span>Set start / end at the playhead</span></div>
       <div><kbd>S</kbd><span>Split the song at the playhead</span></div>
-      <div><kbd>M</kbd><span>Merge the selected song with the next</span></div>
-      <div><kbd>Delete</kbd><span>Remove the selected song</span></div>
+      <div><kbd>M</kbd><span>Merge with the next song (keeps the gap)</span></div>
+      <div><kbd>J</kbd><span>Join with the next song (leaves out the gap)</span></div>
+      <div><kbd>Delete</kbd><span>Remove the selected song or section</span></div>
+      <div><kbd>Ctrl+H</kbd><span>History</span></div>
       <div><kbd>+</kbd> <kbd>−</kbd><span>Zoom in / out</span></div>
       <div><kbd>Z</kbd> <kbd>F</kbd><span>Zoom to song / show everything</span></div>
       <div><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd><span>Undo / redo</span></div>
@@ -317,9 +327,23 @@
       <div><kbd>Ctrl+E</kbd><span>Export</span></div>
       <div><kbd>Scroll</kbd><span>Zoom the waveform at the mouse</span></div>
       <div><kbd>Shift+Scroll</kbd><span>Move along the waveform</span></div>
-      <div><kbd>Shift+Drag</kbd><span>Mark a new song over a gap</span></div>
+      <div><kbd>Shift+Drag</kbd><span>Mark a new song over a gap / add a section</span></div>
     </div>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlgHistory" class="dlg wide">
+  <form method="dialog">
+    <div class="h2row"><h3>History</h3><input id="historySearch" class="hsearch" type="search" placeholder="Search titles and albums" spellcheck="false"></div>
+    <p class="hint">Everything you've opened, with its cuts, titles and tags as you left them. Open one to keep working on it or export it again. Stored on this computer only.</p>
+    <ul class="hlist" id="historyList"></ul>
+    <p class="tableempty" id="historyEmpty" hidden></p>
+    <div class="dlgbtns">
+      <span class="note" id="historyFoot"></span>
+      <button class="tbtn" type="button" id="historyClear">Clear history…</button>
+      <button class="tbtn primary" value="close">Close</button>
+    </div>
   </form>
 </dialog>
 
@@ -327,11 +351,13 @@
   <form method="dialog">
     <h3>Trim Bench 2.0</h3>
     <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged file.</p>
-    <p class="hint">Decoding, analysis and encoding all happen on this computer. MP3 encoding uses lamejs; YouTube downloads use yt-dlp.</p>
+    <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
   </form>
 </dialog>
 
+<script src="vendor/lame.min.js"></script>
+<script src="history.js"></script>
 <script src="split.js"></script>
 <script src="demo.js"></script>
 <script src="encode.js"></script>

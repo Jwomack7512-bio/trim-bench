@@ -1,20 +1,45 @@
 # Trim Bench 2.0
 
-Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV.
+Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV. Everything except fetching YouTube links works offline.
 
-## Starting it
+## Installing on a Windows PC
 
-Double-click **`Trim Bench.pyw`**. It opens the editor in its own window (an Edge app window, no browser bars) and starts a small helper in the background. The helper quits about 15 seconds after you close the window.
+Give the other person **`TrimBench-2.0-Setup.exe`** (or the `.zip`) from `dist/`. To make those files, see [Building the installers](#building-the-installers).
 
-For a desktop icon: right-click `Trim Bench.pyw` → *Send to* → *Desktop (create shortcut)*.
+- **Setup.exe**: double-click it. Because it isn't code-signed, Windows may show *"Windows protected your PC"*. Click *More info → Run anyway*.
+- **Zip**: right-click → *Extract All*, then double-click **`Install Trim Bench.cmd`** in the extracted folder.
 
-You can also open `app/index.html` directly in a browser. Everything works except YouTube links and saving straight into a folder (exports download as a .zip instead).
+What the installer does:
+
+- installs for the current user only, with no admin rights needed, into `%LOCALAPPDATA%\Programs\Trim Bench`,
+- adds Start menu and desktop shortcuts,
+- adds an entry under *Settings → Apps*, where you uninstall it.
+
+Uninstalling leaves your exported songs alone.
+
+How the installed app opens depends on the PC:
+
+| The PC has | Trim Bench opens… | What works |
+| --- | --- | --- |
+| Python 3.8+ | through its helper | everything, including YouTube links (YouTube also needs Node.js) and saving straight into `Music\Trim Bench` |
+| no Python | in **offline mode**, as an Edge/Chrome app window | everything except YouTube links. Exports go into a folder you pick once (*Export → Choose a folder…*), or to Downloads |
+
+Run the installer again after installing Python to switch modes. To force offline mode, run `install.ps1 -Offline`. Reinstalling keeps yt-dlp and your export-folder setting.
+
+## Running from this folder
+
+Double-click **`Trim Bench.pyw`**. It needs Python. The editor opens in its own window and a small helper starts in the background. The helper quits about 15 seconds after you close the window.
+
+You can also open `app/index.html` directly in Edge or Chrome. That's the same offline mode the installer uses without Python.
 
 ## YouTube links
 
-Paste a link in the box at the top and press Enter. The first time, Trim Bench offers to download **yt-dlp** (a free, open-source downloader, about 25 MB from its official GitHub releases) into `tools/`. Only the audio is downloaded. If a link stops working, use *☰ → Update YouTube downloader*: YouTube changes often and yt-dlp keeps up with it.
+Paste a link in the box at the top and press Enter.
 
-If the video has chapters, or a track list with timestamps in its description, Trim Bench uses them to split the songs right away.
+- **First time:** Trim Bench offers to download **yt-dlp** into `tools/`. It's a free, open-source downloader, about 25 MB, from its official GitHub releases.
+- **What's downloaded:** only the audio.
+- **When a link stops working:** use *☰ → Update YouTube downloader*. YouTube changes often, and yt-dlp keeps up with it.
+- **Chapters:** if the video has chapters, or a track list with timestamps in its description, Trim Bench uses them to split the songs right away.
 
 ## Splitting a long upload into songs
 
@@ -29,31 +54,62 @@ If you know how many songs there are, type the number under *Find songs* and pre
 Other ways to mark songs:
 
 - **YouTube chapters**: one click when the video has them.
-- **Paste track list…**: paste lines like `0:00 Song` or `Song (3:45)` from the description. A list of names only renames the songs you already have. With *Nudge track-list times* on, each time moves to the nearest real gap or quiet spot.
+- **Paste track list…**: paste lines like `0:00 Song` or `Song (3:45)` from the description.
+  - A list of names only renames the songs you already have.
+  - With *Nudge track-list times* on, each time moves to the nearest real gap or quiet spot.
 
 Fixing cuts:
 
-- Drag any edge on the waveform. A boundary shared by two songs moves for both.
-- Use ⇤ / ⇥ in the song list to hear the first or last 6 seconds of a song, exactly as it will be exported.
-- `S` splits at the playhead, `M` merges with the next song, `Delete` removes a song (its audio is skipped), and `[` / `]` move a start or end to the playhead.
-- Shift+drag over a gap marks a new song.
-- Untick a song to leave it out of the export.
-- Ctrl+Z / Ctrl+Y undo and redo everything.
+- **Edges:** drag any edge on the waveform. A boundary shared by two songs moves for both.
+- **Checking a cut:** ⇤ / ⇥ in the song list play the first or last 6 seconds of a song, exactly as it will be exported. ⤓ exports just that song.
+- **Keys:**
+  - `S` splits at the playhead.
+  - `Delete` removes a song; its audio is skipped.
+  - `[` / `]` move a start or end to the playhead.
+- **Merge vs Join:**
+  - **Merge** (`M`) combines a song with the next one and keeps everything in between.
+  - **Join** (`J`) combines them but leaves out whatever plays between them. Use it to put two separate parts of a video into one track: remove anything between the two parts, then Join. The left-out stretch shows hatched. Press `S` inside it to split the parts apart again.
+- **New song over a gap:** Shift+drag.
+- **Leaving a song out:** untick it.
+- **Undo:** Ctrl+Z / Ctrl+Y undo and redo everything.
 
 ## Single trim
 
-For one song: drag across the waveform to select, then choose *Keep selection* or *Remove selection* (cuts the middle out and joins the rest).
+- **Select:** drag across the waveform.
+- **Several parts:** Shift+drag, or use *Add section*, to mark more parts. Each section is listed with its own start and end.
+- **What to cut:**
+  - **Keep** joins the sections in order into one file.
+  - **Remove** cuts them all out and joins what's left.
+
+Every join gets a short click-free taper.
+
+## History
+
+Every recording you open is saved in **History** (toolbar or Ctrl+H, plus *Recent* on the start screen). Each entry keeps its cuts, titles, tags and mode, and the original audio, up to 400 MB per recording.
+
+- **Open** picks up where you left off.
+- **Export again** reopens it and exports with the current settings.
+
+History keeps the 25 most recent recordings, on this computer only. Larger files keep their cuts and titles but not the audio: when you reopen one, you're asked for the original file, or a YouTube link is downloaded again.
 
 ## Export
 
-- MP3 (128–320 kbps, several songs encode at once) or 16-bit WAV.
-- Tags: title, artist, album, track number (n/total) and year. WAV files get INFO tags.
-- Edges: click-free 5 ms tapers by default, or 0.5 s / 1.5 s / 3 s fades.
-- Files go to `Music\Trim Bench\<Album>\01 - Title.mp3`. Change the folder under *Export → Change…*.
+- **Formats:** MP3 (128–320 kbps) or 16-bit WAV. Several songs encode at once in the background, and playback keeps going while you export.
+- **Tags:** title, artist, album, track number (n/total) and year. WAV files get INFO tags.
+- **Edges:** click-free 5 ms tapers by default, or 0.5 s / 1.5 s / 3 s fades.
+- **Where files go:** `Music\Trim Bench\<Album>\01 - Title.mp3` with the helper, or a folder you pick in offline mode. Change it under *Export → Change…*.
 
 ## Keyboard
 
-`Space` play/pause · `Enter` play selected song · `←/→` move 1 s (Shift: 10 s) · `↑/↓` previous/next song · `[` `]` set start/end · `S` split · `M` merge · `Delete` remove · `+`/`−` zoom · `Z` zoom to song · `F` show all · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+O` open · `Ctrl+E` export · `?` all shortcuts. Scroll the waveform to zoom, Shift+scroll to move.
+`Space` play/pause · `Enter` play selected song · `←/→` move 1 s (Shift: 10 s) · `↑/↓` previous/next song · `[` `]` set start/end · `S` split · `M` merge · `J` join · `Delete` remove song/section · `+`/`−` zoom · `Z` zoom to song · `F` show all · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+O` open · `Ctrl+E` export · `Ctrl+H` history · `?` all shortcuts. Scroll the waveform to zoom, Shift+scroll to move.
+
+## Building the installers
+
+```
+python installer/build.py
+```
+
+This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with IExpress (part of Windows), and `dist/TrimBench-2.0-Windows.zip`. `dist/` is not committed.
 
 ## Files
 
@@ -61,10 +117,12 @@ For one song: drag across the waveform to select, then choose *Keep selection* o
 | --- | --- |
 | `Trim Bench.pyw` | launcher |
 | `trim_bench.py` | local helper: serves the app on 127.0.0.1, runs yt-dlp, saves exports (Python 3.8+, standard library only) |
-| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector |
-| `tools/` | yt-dlp.exe, once installed |
+| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector, `history.js` the History storage |
+| `app/vendor/lame.min.js` | lamejs 1.2.1 MP3 encoder (LGPL, from the LAME project, lame.sourceforge.net). See `LAMEJS-LICENSE.txt` |
+| `installer/` | `install.ps1`, `uninstall.ps1`, `Install Trim Bench.cmd`, the icon, and `build.py` |
+| `tools/` | yt-dlp.exe, once installed (not committed) |
 | `cache/` | downloaded audio, cleared after 2 days |
 | `config.json` | your export folder, once changed |
-| `tests/split_test.js` | detector tests on generated compilations: `node tests/split_test.js` |
+| `tests/` | `node tests/split_test.js` (song detector on generated compilations), `node tests/offline_check.js` (offline mode in headless Edge) |
 
 The helper only listens on this computer (127.0.0.1) and only accepts requests from the Trim Bench window. Nothing is uploaded anywhere.

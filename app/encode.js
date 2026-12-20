@@ -174,12 +174,14 @@
 
   /* ------------------------------------------- MP3 in a background worker */
   // Each worker encodes one song at a time, so several songs can encode at once.
+  // The worker gets lamejs's own source text prepended, so it never loads files:
+  // that keeps it working offline and from file:// pages.
   const WORKER_SRC = `
 self.onmessage = (e) => {
   const m = e.data;
   if (m.type === "init") {
-    try { importScripts(m.lameUrl); self.postMessage({ type: "ready" }); }
-    catch (err) { self.postMessage({ type: "fail", error: String(err) }); }
+    const ok = typeof lamejs === "function" && typeof lamejs.Mp3Encoder === "function";
+    self.postMessage(ok ? { type: "ready" } : { type: "fail", error: "lamejs missing" });
     return;
   }
   if (m.type !== "encode") return;
@@ -205,10 +207,10 @@ self.onmessage = (e) => {
 };`;
 
   // Resolves to an encoder object, or null when workers can't be used here.
-  function mp3Worker(lameUrl) {
+  function mp3Worker(lameSource) {
     return new Promise((resolve) => {
       let w;
-      try { w = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: "text/javascript" }))); }
+      try { w = new Worker(URL.createObjectURL(new Blob([lameSource, "\nlamejs();\n", WORKER_SRC], { type: "text/javascript" }))); }
       catch (e) { resolve(null); return; }
       const timer = setTimeout(() => { w.terminate(); resolve(null); }, 15000);
       w.onerror = () => { clearTimeout(timer); w.terminate(); resolve(null); };
@@ -235,7 +237,7 @@ self.onmessage = (e) => {
           terminate() { w.terminate(); if (pending) pending(new Error("cancelled")); pending = null; },
         });
       };
-      w.postMessage({ type: "init", lameUrl });
+      w.postMessage({ type: "init" });
     });
   }
 

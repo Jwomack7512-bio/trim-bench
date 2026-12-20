@@ -214,7 +214,7 @@ select { cursor: default; }
 .c-n .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
 .c-t { width: 92px; }
 .c-len { width: 58px; font: 12px var(--mono); color: var(--muted); }
-.c-act { width: 124px; text-align: right !important; }
+.c-act { width: 150px; text-align: right !important; }
 .songtable input.tx, .songtable input.tm {
   width: 100%; height: 26px; border: 1px solid transparent; border-radius: 4px; background: none; padding: 0 6px; min-width: 0;
 }
@@ -228,6 +228,33 @@ select { cursor: default; }
 .songtable .state svg { width: 15px; height: 15px; color: var(--ok); }
 .tableempty { padding: 26px 20px; text-align: center; color: var(--muted); }
 .tableempty p { margin: 0 0 6px; }
+
+/* sections table (single trim) */
+.h2row { display: flex; align-items: center; gap: 10px; }
+.h2row h2, .h2row h3 { flex: 1; }
+.sectable .c-n { width: 30px; }
+.sectable .c-len { width: 64px; }
+.sectable .c-act { width: 62px; }
+.songtable .mini:disabled { opacity: .3; }
+
+/* history */
+.hlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+.hitem { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--raised); cursor: default; }
+.hitem:hover { border-color: var(--line); background: var(--raised-hi); }
+.hitem.current { box-shadow: inset 3px 0 0 var(--accent); }
+.hinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; }
+.hinfo b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hinfo span { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hacts { display: flex; gap: 6px; flex: none; }
+.ibtn.sm { width: 26px; height: 26px; }
+.ibtn.sm svg { width: 14px; height: 14px; }
+.hsearch { width: 240px; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--field); }
+.hsearch:focus { outline: 0; border-color: var(--accent); }
+.dlgbtns .note { flex: 1; align-self: center; min-height: 0; }
+.recent { width: min(520px, 90%); margin-top: 16px; text-align: left; }
+.recent h2 { margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.hlist.compact .hitem { padding: 6px 10px; }
+.welcome { overflow: auto; }
 
 /* --------------------------------------------------------------- status bar */
 .statusbar { display: flex; align-items: center; gap: 12px; height: 26px; padding: 0 12px; background: var(--chrome); border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); min-width: 0; }

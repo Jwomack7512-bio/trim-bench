@@ -55,6 +55,10 @@
       if (!r.ok) { let m = "HTTP " + r.status; try { m = (await r.json()).error || m; } catch (e) { /* not json */ } throw new Error(m); }
       return r;
     }
+    if (r.status === 403) {
+      // the helper was restarted while this window stayed open, so its key changed
+      status("Lost touch with the Trim Bench helper. Press Ctrl+R to reconnect; your work is saved in History.", "warn");
+    }
     let data = {};
     try { data = await r.json(); } catch (e) { /* empty */ }
     if (!r.ok || data.error) throw new Error(data.error || "HTTP " + r.status);
@@ -76,8 +80,8 @@
     const el = $("statusHelper");
     if (!helper.on) {
       el.className = "helper";
-      el.textContent = "Standalone page";
-      el.title = "Open Trim Bench with 'Trim Bench.pyw' to fetch YouTube links and save straight into a folder.";
+      el.textContent = "Offline mode";
+      el.title = "Everything works without internet. YouTube links need the Trim Bench helper, which runs when Python is installed.";
       return;
     }
     try {
@@ -96,10 +100,11 @@
   /* ================================================================= state */
   const S = {
     buf: null, chans: [], prep: null, feat: null, src: null,
-    mode: "split", trimMode: "keep", sel: { a: 0, b: 0 },
+    mode: "split", trimMode: "keep", sections: [{ a: 0, b: 0 }], secIdx: 0,
     songs: [], active: null, nextId: 1,
     view: { t0: 0, t1: 1 }, playhead: 0, hoverT: null,
     dirty: false, exporting: false,
+    projectId: null, projectCreated: 0, projectExported: 0, projectAudio: null, pendingRestore: null,
   };
   const dur = () => (S.buf ? S.buf.duration : 0);
   const songIdx = (id) => S.songs.findIndex((s) => s.id === id);
@@ -117,7 +122,7 @@
 
   /* ------------------------------------------------------------ undo/redo */
   const hist = { undo: [], redo: [] };
-  const snapshot = () => JSON.stringify({ songs: S.songs, sel: S.sel, active: S.active, trimMode: S.trimMode });
+  const snapshot = () => JSON.stringify({ songs: S.songs, sections: S.sections, secIdx: S.secIdx, active: S.active, trimMode: S.trimMode });
   function record(before) {
     hist.undo.push(before || snapshot());
     if (hist.undo.length > 300) hist.undo.shift();
@@ -127,7 +132,7 @@
   }
   function restore(json) {
     const o = JSON.parse(json);
-    S.songs = o.songs; S.sel = o.sel; S.active = o.active; S.trimMode = o.trimMode;
+    S.songs = o.songs; S.sections = o.sections; S.secIdx = o.secIdx || 0; S.active = o.active; S.trimMode = o.trimMode;
     for (const s of S.songs) S.nextId = Math.max(S.nextId, s.id + 1);
     changed();
   }
@@ -208,14 +213,14 @@
       let buf;
       try { buf = await decode(ab); }
       catch (e) { throw new Error(`Couldn't decode "${file.name}". This browser can't read its audio — try an MP3, M4A, WAV, FLAC, OGG or MP4 file.`); }
-      await adopt(buf, { kind: "file", name: file.name, title: stripExt(file.name) });
+      await adopt(buf, { kind: "file", name: file.name, title: stripExt(file.name), fileSize: file.size }, { blob: file });
     } catch (e) {
       unbusy();
       status(e.message, "warn");
     }
   }
 
-  async function loadDemo() {
+  async function loadDemo(opts = {}) {
     stopPlay();
     busy("Building the demo compilation", "Five short instrumentals joined like a typical upload…");
     await sleep(30);
@@ -224,7 +229,7 @@
       const buf = audioCtx().createBuffer(2, d.length, d.sampleRate);
       buf.copyToChannel(d.channels[0], 0);
       buf.copyToChannel(d.channels[1], 1);
-      await adopt(buf, { kind: "demo", name: "demo", title: "Demo compilation", artist: "Trim Bench", album: "Demo compilation", sub: "Generated · 5 songs with gaps, a crossfade and a quiet breakdown" });
+      await adopt(buf, { kind: "demo", name: "demo", title: "Demo compilation", artist: "Trim Bench", album: "Demo compilation", sub: "Generated · 5 songs with gaps, a crossfade and a quiet breakdown" }, { restore: opts.restore });
     } catch (e) {
       unbusy();
       status("Couldn't build the demo: " + e.message, "warn");
@@ -247,8 +252,15 @@
     return { artist, album, year };
   }
 
-  async function adopt(buf, src) {
+  async function adopt(buf, src, opts = {}) {
     stopPlay();
+    if (S.projectId) await saveProject();
+    // reopening something from History whose audio had to be found again
+    const pend = S.pendingRestore;
+    S.pendingRestore = null;
+    if (!opts.restore && pend && pend.kind === src.kind && Math.abs((pend.duration || 0) - buf.duration) < 1.5 &&
+        (src.kind === "youtube" ? pend.url === src.url : pend.name === src.name)) opts.restore = pend;
+    S.projectId = null;
     S.buf = buf; S.src = src; S.prep = null; S.feat = null;
     S.chans = [];
     for (let c = 0; c < buf.numberOfChannels; c++) S.chans.push(buf.getChannelData(c));
@@ -259,7 +271,8 @@
     S.prep = await TS.prepare(buf, busyProgress);
     const L = TS.loudness(S.prep);
     S.view = { t0: 0, t1: buf.duration };
-    S.sel = { a: L.contentStart, b: L.contentEnd };
+    S.sections = [{ a: L.contentStart, b: L.contentEnd }];
+    S.secIdx = 0;
     const tags = guessTags(src);
     $("tagArtist").value = tags.artist; $("tagAlbum").value = tags.album; $("tagYear").value = tags.year;
     $("welcome").hidden = true;
@@ -269,6 +282,8 @@
     $("btnChapters").title = $("btnChapters").disabled ? "This source has no chapter marks" : `Use the ${src.chapters.length} chapter marks from the video`;
     $("optCount").value = "";
     ovDirty = true; staticDirty = true;
+
+    if (opts.restore) { await restoreProject(opts.restore, opts.blob); return; }
 
     // Decide what to do with it.
     const marks = sourceMarks(src);
@@ -292,6 +307,193 @@
       changed();
       status(`Loaded ${fmtShort(buf.duration)}. Drag across the waveform to choose what to keep.`);
     }
+    await startProject(opts.blob);
+  }
+
+  /* ============================================================== history */
+  // Every recording you open is kept in History (on this computer) with its cuts,
+  // titles and tags, plus the original audio so it can be reopened later.
+  const HISTORY_AUDIO_MAX = 400 * 1048576;
+  let saveTimer = 0;
+  function projectRecord() {
+    const src = S.src || {};
+    return {
+      id: S.projectId, kind: src.kind, title: src.title || src.name || "Untitled", name: src.name || "",
+      url: src.url || "", uploader: src.uploader || "", sub: src.sub || "", fileSize: src.fileSize || 0,
+      chapters: src.chapters || [], description: String(src.description || "").slice(0, 20000),
+      duration: dur(), mode: S.mode, state: JSON.parse(snapshot()),
+      tags: { artist: $("tagArtist").value, album: $("tagAlbum").value, year: $("tagYear").value },
+      count: $("optCount").value, songCount: S.songs.filter((s) => s.on).length,
+      created: S.projectCreated, updated: Date.now(), exported: S.projectExported, audio: S.projectAudio,
+    };
+  }
+  function scheduleSave() {
+    if (!S.projectId || !S.buf) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveProject, 700);
+  }
+  async function saveProject() {
+    clearTimeout(saveTimer);
+    if (!S.projectId || !S.buf) return;
+    try { await TBHistory.put(projectRecord()); }
+    catch (e) { status("Couldn't save to History: " + e.message, "warn"); }
+  }
+  async function keepAudio(blob) {
+    if (!blob || blob.size > HISTORY_AUDIO_MAX) return;
+    try {
+      await TBHistory.putAudio(S.projectId, blob);
+      S.projectAudio = { size: blob.size, type: blob.type || "" };
+    } catch (e) { S.projectAudio = null; /* disk full: History keeps the cuts only */ }
+  }
+  async function startProject(blob) {
+    S.projectId = TBHistory.newId();
+    S.projectCreated = Date.now();
+    S.projectExported = 0;
+    S.projectAudio = null;
+    await keepAudio(blob);
+    await saveProject();
+    try { await TBHistory.prune(S.projectId); } catch (e) { /* ignore */ }
+    refreshRecent();
+  }
+  async function restoreProject(rec, blob) {
+    S.projectId = rec.id;
+    S.projectCreated = rec.created || Date.now();
+    S.projectExported = rec.exported || 0;
+    S.projectAudio = rec.audio || null;
+    if (!S.projectAudio && blob) await keepAudio(blob);
+    const st = rec.state || {};
+    S.songs = st.songs || [];
+    S.sections = st.sections || (st.sel ? [st.sel] : S.sections);
+    S.secIdx = st.secIdx || 0;
+    S.active = st.active != null ? st.active : null;
+    S.trimMode = st.trimMode || "keep";
+    for (const s of S.songs) S.nextId = Math.max(S.nextId, s.id + 1);
+    const t = rec.tags || {};
+    $("tagArtist").value = t.artist || ""; $("tagAlbum").value = t.album || ""; $("tagYear").value = t.year || "";
+    $("optCount").value = rec.count || "";
+    setMode(rec.mode === "trim" ? "trim" : "split", true);
+    unbusy();
+    changed();
+    await saveProject();
+    refreshRecent();
+    status(`Reopened "${rec.title}" as you left it${rec.exported ? " (exported " + when(rec.exported) + ")" : ""}.`);
+  }
+  function srcFromRecord(rec) {
+    return { kind: rec.kind, name: rec.name, title: rec.title, uploader: rec.uploader, url: rec.url, sub: rec.sub,
+      fileSize: rec.fileSize, chapters: rec.chapters || [], description: rec.description || "" };
+  }
+  async function openProject(id, opts = {}) {
+    let rec;
+    try { rec = await TBHistory.get(id); } catch (e) { status("Couldn't read History: " + e.message, "warn"); return; }
+    if (!rec) { status("That recording is no longer in History.", "warn"); return; }
+    if (S.projectId === id && S.buf) { if (opts.exportAfter) runExport(); return; }
+    stopPlay();
+    if (rec.kind === "demo") {
+      await loadDemo({ restore: rec });
+    } else {
+      let blob = null;
+      try { blob = rec.audio ? await TBHistory.getAudio(id) : null; } catch (e) { blob = null; }
+      if (!blob) {
+        S.pendingRestore = rec;
+        if (rec.kind === "youtube" && rec.url && helper.on) {
+          status(`Getting "${rec.title}" again from YouTube…`);
+          await fetchUrl(rec.url);
+        } else if (rec.kind === "youtube" && rec.url) {
+          S.pendingRestore = null;
+          status(`The audio for "${rec.title}" wasn't kept, and downloading it again needs the helper (YouTube).`, "warn");
+          return;
+        } else {
+          status(`The audio for "${rec.title}" wasn't kept (the file is large). Choose the original file, ${rec.name}, to continue where you left off.`);
+          $("fileInput").click();
+        }
+        return;
+      }
+      busy("Opening " + rec.title, "Decoding audio…");
+      try {
+        const buf = await decode(await blob.arrayBuffer());
+        await adopt(buf, srcFromRecord(rec), { restore: rec });
+      } catch (e) {
+        unbusy();
+        status(`Couldn't open "${rec.title}": ${e.message}`, "warn");
+        return;
+      }
+    }
+    if (opts.exportAfter && S.projectId === id) runExport();
+  }
+  function when(ts) {
+    const d = new Date(ts), now = new Date(), mins = Math.round((now - d) / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + " min ago";
+    if (d.toDateString() === now.toDateString()) return "today " + d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return "yesterday";
+    return d.toLocaleDateString([], { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  }
+  const sizeText = (b) => (!b ? "0 MB" : b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1048576)) + " MB");
+  const KIND = { youtube: "YouTube", file: "File", demo: "Demo" };
+  function historyItem(rec, compact) {
+    const li = document.createElement("li");
+    li.className = "hitem" + (rec.id === S.projectId ? " current" : "");
+    const info = document.createElement("div");
+    info.className = "hinfo";
+    const t = document.createElement("b");
+    t.textContent = rec.title;
+    const sub = document.createElement("span");
+    const parts = [KIND[rec.kind] || "", rec.mode === "trim" ? "single trim" : `${rec.songCount || 0} songs`, fmtShort(rec.duration || 0), "edited " + when(rec.updated)];
+    if (rec.exported) parts.push("exported " + when(rec.exported));
+    if (!compact && !rec.audio && rec.kind !== "demo") parts.push(rec.kind === "youtube" ? "audio not kept, downloads again" : "audio not kept");
+    if (!compact && rec.audio) parts.push(sizeText(rec.audio.size));
+    sub.textContent = parts.filter(Boolean).join(" · ");
+    info.append(t, sub);
+    li.appendChild(info);
+    const acts = document.createElement("div");
+    acts.className = "hacts";
+    const btn = (label, cls, title, fn) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = cls; b.title = title; b.innerHTML = label;
+      b.onclick = (e) => { e.stopPropagation(); fn(); };
+      acts.appendChild(b);
+    };
+    btn("Open", "tbtn sm", "Open it with your cuts and titles", () => { $("dlgHistory").close(); openProject(rec.id); });
+    if (!compact) {
+      btn('<svg><use href="#i-export"/></svg>Export again', "tbtn sm", "Open it and export with the current settings", () => { $("dlgHistory").close(); openProject(rec.id, { exportAfter: true }); });
+      btn('<svg><use href="#i-trash"/></svg>', "ibtn sm", "Remove from History (exported files are kept)", async () => {
+        await TBHistory.remove(rec.id);
+        if (rec.id === S.projectId) { S.projectId = null; }
+        renderHistory();
+        refreshRecent();
+      });
+    }
+    li.appendChild(acts);
+    li.onclick = () => { if ($("dlgHistory").open) $("dlgHistory").close(); openProject(rec.id); };
+    return li;
+  }
+  async function renderHistory() {
+    const list = $("historyList");
+    list.textContent = "";
+    let all = [];
+    try { all = await TBHistory.list(); } catch (e) { $("historyFoot").textContent = "History isn't available: " + e.message; return; }
+    const q = $("historySearch").value.trim().toLowerCase();
+    const shown = q ? all.filter((r) => (r.title + " " + (r.tags && r.tags.artist) + " " + (r.tags && r.tags.album)).toLowerCase().includes(q)) : all;
+    for (const rec of shown) list.appendChild(historyItem(rec, false));
+    $("historyEmpty").hidden = shown.length > 0;
+    $("historyEmpty").textContent = all.length ? "Nothing matches that search." : "Recordings you open will show up here, with their cuts and titles.";
+    const bytes = all.reduce((a, r) => a + (r.audio ? r.audio.size : 0), 0);
+    $("historyFoot").textContent = `${all.length} recording${all.length === 1 ? "" : "s"} · ${sizeText(bytes)} of audio kept on this computer · the ${TBHistory.MAX_PROJECTS} most recent are kept`;
+    $("historyClear").disabled = !all.length;
+  }
+  async function refreshRecent() {
+    const box = $("recent"), list = $("recentList");
+    let all = [];
+    try { all = await TBHistory.list(); } catch (e) { all = []; }
+    list.textContent = "";
+    for (const rec of all.slice(0, 5)) list.appendChild(historyItem(rec, true));
+    box.hidden = !all.length;
+  }
+  function showHistory() {
+    $("historySearch").value = "";
+    renderHistory();
+    $("dlgHistory").showModal();
   }
 
   function sourceMarks(src) {
@@ -350,12 +552,13 @@
       busy("Loading audio", r.title || "");
       const res = await api("/api/media/" + r.media, { raw: true });
       const ab = await res.arrayBuffer();
+      const blob = new Blob([ab], { type: res.headers.get("Content-Type") || "" }); // copy for History (decoding consumes ab)
       busyText("Decoding audio", r.title || "");
       const buf = await decode(ab);
       await adopt(buf, {
         kind: "youtube", name: r.title, title: r.title, uploader: r.uploader, artist: r.artist, album: r.album,
         year: r.release_year || "", url: r.webpage_url, media: r.media, chapters: r.chapters || [], description: r.description || "",
-      });
+      }, { blob });
       $("urlInput").value = "";
     } catch (e) {
       unbusy();
@@ -368,8 +571,8 @@
   function showYtDialog(kind) {
     const d = $("dlgYtdlp");
     if (kind === "standalone") {
-      $("ytTitle").textContent = "YouTube links need the Trim Bench app";
-      $("ytBody").innerHTML = "This page was opened directly, so it can't download anything. Start Trim Bench by double-clicking <b>Trim Bench.pyw</b> in the trim-bench folder — it opens this same editor with YouTube downloads and saving straight into a folder switched on.";
+      $("ytTitle").textContent = "YouTube links aren't available here";
+      $("ytBody").innerHTML = "This copy of Trim Bench is running in offline mode, without its helper, so it can't download from YouTube. Everything else works.<br><br>To turn on YouTube downloads, install <b>Python</b> (python.org) and <b>Node.js</b> (nodejs.org), then run the Trim Bench installer again. In the source folder you can also start <b>Trim Bench.pyw</b> directly.";
       $("ytInstall").hidden = true;
     } else {
       $("ytTitle").textContent = "Set up YouTube downloads";
@@ -423,8 +626,8 @@
     $("modeTrim").classList.toggle("on", m === "trim");
     $("modeSplit").setAttribute("aria-selected", m === "split");
     $("modeTrim").setAttribute("aria-selected", m === "trim");
-    $("btnSetIn").title = m === "split" ? "Move the start of the song under the playhead here ( [ )" : "Start the selection at the playhead ( [ )";
-    $("btnSetOut").title = m === "split" ? "Move the end of the song under the playhead here ( ] )" : "End the selection at the playhead ( ] )";
+    $("btnSetIn").title = m === "split" ? "Move the start of the song under the playhead here ( [ )" : "Start the selected section at the playhead ( [ )";
+    $("btnSetOut").title = m === "split" ? "Move the end of the song under the playhead here ( ] )" : "End the selected section at the playhead ( ] )";
     $("tagAlbumLbl").textContent = m === "split" ? "Album" : "Title";
     if (!quiet) changed();
   }
@@ -442,12 +645,13 @@
     syncReadouts();
     staticDirty = true;
     requestDraw();
+    scheduleSave();
   }
 
   function outLength() {
     if (!S.buf) return 0;
-    if (S.mode === "split") return S.songs.filter((s) => s.on).reduce((a, s) => a + (s.end - s.start), 0);
-    const len = S.sel.b - S.sel.a;
+    if (S.mode === "split") return S.songs.filter((s) => s.on).reduce((a, s) => a + songLen(s), 0);
+    const len = S.sections.reduce((a, x) => a + (x.b - x.a), 0);
     return S.trimMode === "keep" ? len : dur() - len;
   }
 
@@ -457,23 +661,24 @@
     $("lcdTotal").textContent = "/ " + fmtShort(dur());
     updateLcd();
     // trim panel
-    $("tIn").value = fmt(S.sel.a);
-    $("tOut").value = fmt(S.sel.b);
-    $("selLen").textContent = fmt(S.sel.b - S.sel.a);
+    renderSections();
     $("trimKeep").classList.toggle("on", S.trimMode === "keep");
     $("trimDel").classList.toggle("on", S.trimMode === "delete");
+    const many = S.sections.length > 1;
     $("trimHint").innerHTML = S.trimMode === "keep"
-      ? `Everything outside the selection is dropped. Result: <b>${fmt(outLength(), 1)}</b>`
-      : `The selection is cut out and the two sides are joined. Result: <b>${fmt(outLength(), 1)}</b>`;
+      ? `${many ? "The sections are joined in order" : "Everything outside the section is dropped"}. Result: <b>${fmt(outLength(), 1)}</b>`
+      : `${many ? "The sections are" : "The section is"} cut out and the rest is joined. Result: <b>${fmt(outLength(), 1)}</b>`;
+    $("btnPlaySel").innerHTML = '<svg><use href="#i-play"/></svg>' + (many ? "Play section " + (S.secIdx + 1) : "Play section");
     const n = S.songs.filter((s) => s.on).length;
     $("songCount").textContent = S.songs.length ? (n === S.songs.length ? n : `${n} of ${S.songs.length}`) : "";
     $("songsEmpty").hidden = S.songs.length > 0 || !has;
     const act = activeSong();
     $("btnMerge").disabled = !act || songIdx(act.id) >= S.songs.length - 1;
+    $("btnJoin").disabled = $("btnMerge").disabled;
     $("btnRemove").disabled = !act;
     for (const id of ["btnFind", "btnTracklist", "btnPlay", "btnStop", "btnHome", "btnSetIn", "btnSetOut", "btnSplitHere",
-      "btnZoomIn", "btnZoomOut", "btnZoomFit", "btnZoomSel", "btnPlaySel", "btnPlayResult", "btnSelAll"]) $(id).disabled = !has;
-    $("btnZoomSel").disabled = !has || (S.mode === "split" ? !act : S.sel.b - S.sel.a < 0.05);
+      "btnZoomIn", "btnZoomOut", "btnZoomFit", "btnZoomSel", "btnPlaySel", "btnPlayResult", "btnSelAll", "btnAddSec"]) $(id).disabled = !has;
+    $("btnZoomSel").disabled = !has || (S.mode === "split" ? !act : curSec().b - curSec().a < 0.05);
     syncExport();
   }
 
@@ -485,15 +690,22 @@
     $("exportLabel").textContent = S.mode === "split" ? (n === 1 ? "Export 1 song" : `Export ${n} songs`) : "Export trim";
     $("btnExport").disabled = !has || outLength() < 0.05 || (S.mode === "split" && n === 0);
     const folder = exportFolder();
+    const sub = S.mode === "split" && folder ? "\\" + folder : "";
     if (helper.on && helper.status) {
-      $("destPath").textContent = helper.status.output_dir + (S.mode === "split" && folder ? "\\" + folder : "");
-      $("destPath").title = $("destPath").textContent;
+      $("destPath").textContent = helper.status.output_dir + sub;
+      $("destChange").textContent = "Change…";
+      $("destChange").hidden = false;
+    } else if (localDir.handle) {
+      $("destPath").textContent = "…\\" + localDir.handle.name + sub;
+      $("destChange").textContent = "Change…";
       $("destChange").hidden = false;
     } else {
       $("destPath").textContent = S.mode === "split" && n > 1 ? "Downloads, as one .zip" : "Downloads";
-      $("destChange").hidden = true;
+      $("destChange").textContent = "Choose a folder…";
+      $("destChange").hidden = !localDir.supported;
     }
-    if (isMp3 && !window.lamejs && !lameLoading && !lameFailed) loadLame();
+    $("destPath").title = $("destPath").textContent;
+    if (isMp3 && !window.lamejs) note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose WAV, or reinstall Trim Bench.", "warn");
   }
   function exportFolder() {
     return safeName($("tagAlbum").value || (S.src && S.src.title) || "", "Trim Bench export");
@@ -525,12 +737,96 @@
       if (next && (linked || t > next.start)) { t = Math.min(t, next.end - MIN_SONG); next.start = t; }
       song.end = t;
     }
+    normSkips(song);
+    if (prev) normSkips(prev);
+    if (next) normSkips(next);
+  }
+
+  // ---------------------------------------------- songs made of several parts
+  // A song can leave out stretches inside it ("skips"), e.g. after joining two
+  // parts of a video. Its audio is start..end minus the skips.
+  function normSkips(s) {
+    if (!s.skips || !s.skips.length) { delete s.skips; return; }
+    let sk = s.skips.map((k) => ({ a: Math.max(k.a, s.start), b: Math.min(k.b, s.end) })).filter((k) => k.b - k.a > 0.01).sort((x, y) => x.a - y.a);
+    const merged = [];
+    for (const k of sk) { const l = merged[merged.length - 1]; if (l && k.a <= l.b + 0.01) l.b = Math.max(l.b, k.b); else merged.push(k); }
+    sk = merged;
+    while (sk.length && sk[0].a <= s.start + 0.01) { s.start = sk[0].b; sk.shift(); }
+    while (sk.length && sk[sk.length - 1].b >= s.end - 0.01) { s.end = sk[sk.length - 1].a; sk.pop(); }
+    if (sk.length) s.skips = sk; else delete s.skips;
+  }
+  function songRanges(s) {
+    const out = [];
+    let a = s.start;
+    for (const k of s.skips || []) { if (k.a > a) out.push({ a, b: k.a }); a = Math.max(a, k.b); }
+    if (s.end > a) out.push({ a, b: s.end });
+    return out;
+  }
+  const songLen = (s) => songRanges(s).reduce((acc, r) => acc + (r.b - r.a), 0);
+  // the first / last `sec` seconds of a list of ranges
+  function headOf(ranges, sec) {
+    const out = [];
+    for (const r of ranges) { if (sec <= 0) break; const b = Math.min(r.b, r.a + sec); out.push({ a: r.a, b }); sec -= b - r.a; }
+    return out;
+  }
+  function tailOf(ranges, sec) {
+    const out = [];
+    for (let i = ranges.length - 1; i >= 0 && sec > 0; i--) { const r = ranges[i], a = Math.max(r.a, r.b - sec); out.unshift({ a, b: r.b }); sec -= r.b - a; }
+    return out;
+  }
+  function inSkip(s, t) { return !!(s && s.skips && s.skips.some((k) => t >= k.a && t < k.b)); }
+
+  // ------------------------------------------------- single-trim sections
+  const curSec = () => S.sections[clamp(S.secIdx, 0, S.sections.length - 1)];
+  const secAt = (t) => S.sections.findIndex((x) => t >= x.a && t <= x.b);
+  function normSections(keep) {
+    const d = dur();
+    let xs = S.sections.map((x) => ({ a: clamp(Math.min(x.a, x.b), 0, d), b: clamp(Math.max(x.a, x.b), 0, d) })).sort((p, q) => p.a - q.a);
+    const out = [];
+    for (const x of xs) { const l = out[out.length - 1]; if (l && x.a <= l.b + 0.005) l.b = Math.max(l.b, x.b); else out.push(x); }
+    xs = out.filter((x) => x.b - x.a >= 0.01);
+    S.sections = xs.length ? xs : [{ a: 0, b: Math.min(d, 1) }];
+    const k = keep != null ? S.sections.findIndex((x) => keep >= x.a && keep <= x.b) : -1;
+    S.secIdx = k >= 0 ? k : clamp(S.secIdx, 0, S.sections.length - 1);
+  }
+  function addSection() {
+    if (!S.buf) return;
+    const d = dur(), t = S.playhead, inside = secAt(t);
+    let a = inside >= 0 ? S.sections[inside].b + 0.5 : t;
+    const next = S.sections.find((x) => x.a > a + 0.01);
+    const b = Math.min(a + 30, next ? next.a - 0.01 : d);
+    if (b - a < 0.5) { status("No room for another section here — move the playhead to a free spot.", "warn"); return; }
+    record();
+    S.sections.push({ a, b });
+    normSections(a + 0.001);
+    changed();
+    status(`Added section ${S.secIdx + 1} at ${fmt(a)}. Drag its edges to adjust.`);
+  }
+  function removeSection(i) {
+    if (S.sections.length < 2) return;
+    record();
+    S.sections.splice(i, 1);
+    S.secIdx = clamp(S.secIdx, 0, S.sections.length - 1);
+    changed();
+  }
+  function setSecEdge(i, which, t) {
+    const x = S.sections[i], prev = S.sections[i - 1], next = S.sections[i + 1];
+    if (which === "a") x.a = clamp(t, prev ? prev.b : 0, x.b - 0.01);
+    else x.b = clamp(t, x.a + 0.01, next ? next.a : dur());
   }
 
   function setStartHere() {
     if (!S.buf) return;
     const t = S.playhead;
-    if (S.mode === "trim") { record(); setSel(t, Math.max(t + 0.01, S.sel.b)); status("Selection starts at " + fmt(t)); return; }
+    if (S.mode === "trim") {
+      record();
+      const x = curSec();
+      if (t < x.b - 0.01) x.a = t; else { x.a = t; x.b = Math.min(dur(), t + 10); }
+      normSections(t);
+      changed();
+      status(`Section ${S.secIdx + 1} starts at ${fmt(t)}`);
+      return;
+    }
     const s = songAt(t) || S.songs.find((x) => x.start >= t);
     if (!s) { status("No song after the playhead to move."); return; }
     record();
@@ -542,7 +838,15 @@
   function setEndHere() {
     if (!S.buf) return;
     const t = S.playhead;
-    if (S.mode === "trim") { record(); setSel(Math.min(S.sel.a, t - 0.01), t); status("Selection ends at " + fmt(t)); return; }
+    if (S.mode === "trim") {
+      record();
+      const x = curSec();
+      if (t > x.a + 0.01) x.b = t; else { x.b = t; x.a = Math.max(0, t - 10); }
+      normSections(t - 0.001);
+      changed();
+      status(`Section ${S.secIdx + 1} ends at ${fmt(t)}`);
+      return;
+    }
     const s = songAt(t) || [...S.songs].reverse().find((x) => x.end <= t);
     if (!s) { status("No song before the playhead to move."); return; }
     record();
@@ -558,7 +862,10 @@
       if (t - s.start < MIN_SONG || s.end - t < MIN_SONG) { status("Too close to the edge of the song to split there."); return; }
       record();
       const b = newSong(t, s.end);
+      if (s.skips) { b.skips = s.skips.map((k) => ({ ...k })); }
       s.end = t;
+      normSkips(s);
+      normSkips(b);
       S.songs.push(b);
       S.active = b.id;
       changed();
@@ -581,10 +888,30 @@
     const i = songIdx(s.id), nx = S.songs[i + 1];
     if (!nx) return;
     record();
+    const skips = [...(s.skips || []), ...(nx.skips || [])];
     s.end = nx.end;
+    if (skips.length) s.skips = skips;
+    normSkips(s);
     S.songs.splice(i + 1, 1);
     changed();
-    status(`Merged into ${s.title}`);
+    status(`Merged into ${s.title}, keeping everything in between`);
+  }
+  // Combine with the next song but leave out whatever plays between them.
+  function joinNext() {
+    const s = activeSong();
+    if (!s) return;
+    const i = songIdx(s.id), nx = S.songs[i + 1];
+    if (!nx) return;
+    record();
+    const skips = [...(s.skips || [])];
+    if (nx.start - s.end > 0.01) skips.push({ a: s.end, b: nx.start });
+    skips.push(...(nx.skips || []));
+    s.end = nx.end;
+    if (skips.length) s.skips = skips;
+    normSkips(s);
+    S.songs.splice(i + 1, 1);
+    changed();
+    status(`Joined into ${s.title}: ${songRanges(s).length} parts, ${fmtShort(songLen(s))} long. Press S inside the gap to split them apart again.`);
   }
   function removeSong() {
     const s = activeSong();
@@ -596,11 +923,27 @@
     changed();
     status(`Removed ${s.title} — its audio won't be exported. Ctrl+Z brings it back.`);
   }
-  function setSel(a, b) {
-    const d = dur();
-    a = clamp(a, 0, d); b = clamp(b, 0, d);
-    S.sel = { a: Math.min(a, b), b: Math.max(a, b) };
-    changed();
+
+
+  /* ========================================================= sections table */
+  function renderSections() {
+    const tb = $("secBody");
+    if (tb.contains(document.activeElement)) return; // don't fight someone typing
+    tb.textContent = "";
+    const many = S.sections.length > 1;
+    S.sections.forEach((q, i) => {
+      const tr = document.createElement("tr");
+      tr.dataset.i = i;
+      if (many && i === S.secIdx) tr.classList.add("active");
+      tr.innerHTML = `<td class="c-n">${i + 1}</td><td><input class="tm" data-edge="a" spellcheck="false"></td>` +
+        `<td><input class="tm" data-edge="b" spellcheck="false"></td><td class="c-len"></td>` +
+        `<td class="c-act"><button class="mini" data-act="play" title="Play this section"><svg><use href="#i-play"/></svg></button>` +
+        `<button class="mini" data-act="del" title="Remove this section (Delete)" ${many ? "" : "disabled"}><svg><use href="#i-x"/></svg></button></td>`;
+      tr.querySelector('[data-edge="a"]').value = fmt(q.a);
+      tr.querySelector('[data-edge="b"]').value = fmt(q.b);
+      tr.querySelector(".c-len").textContent = fmt(q.b - q.a, 1);
+      tb.appendChild(tr);
+    });
   }
 
   /* =========================================================== songs table */
@@ -625,13 +968,14 @@
         `<td class="c-act"><span class="state"></span>` +
         `<button class="mini" data-act="in" title="Hear the first ${HEAR} seconds"><svg><use href="#i-hear-in"/></svg></button>` +
         `<button class="mini" data-act="out" title="Hear the last ${HEAR} seconds"><svg><use href="#i-hear-out"/></svg></button>` +
-        `<button class="mini" data-act="play" title="Play this song (Enter)"><svg><use href="#i-play"/></svg></button></td>`;
+        `<button class="mini" data-act="play" title="Play this song (Enter)"><svg><use href="#i-play"/></svg></button>` +
+        `<button class="mini" data-act="export" title="Export just this song"><svg><use href="#i-export"/></svg></button></td>`;
       const tx = tr.querySelector(".tx");
       tx.value = s.title;
       tx.placeholder = "Track " + pad2(i + 1);
       tr.querySelector(".st").value = fmt(s.start);
       tr.querySelector(".en").value = fmt(s.end);
-      tr.querySelector(".c-len").textContent = fmtShort(s.end - s.start);
+      tr.querySelector(".c-len").textContent = fmtShort(songLen(s)) + (s.skips ? ` · ${s.skips.length + 1} parts` : "");
       tb.appendChild(tr);
       rowById.set(s.id, tr);
     });
@@ -646,7 +990,7 @@
     if (!tr) return;
     tr.querySelector(".st").value = fmt(s.start);
     tr.querySelector(".en").value = fmt(s.end);
-    tr.querySelector(".c-len").textContent = fmtShort(s.end - s.start);
+    tr.querySelector(".c-len").textContent = fmtShort(songLen(s)) + (s.skips ? ` · ${s.skips.length + 1} parts` : "");
   }
   function rowState(id, html) {
     const tr = rowById.get(id);
@@ -665,8 +1009,9 @@
     if (btn) {
       selectSong(s.id);
       if (btn.dataset.act === "play") playSong(s);
-      else if (btn.dataset.act === "in") playRanges([{ a: s.start, b: Math.min(s.end, s.start + HEAR) }]);
-      else if (btn.dataset.act === "out") playRanges([{ a: Math.max(s.start, s.end - HEAR), b: s.end }]);
+      else if (btn.dataset.act === "in") playRanges(headOf(songRanges(s), HEAR));
+      else if (btn.dataset.act === "out") playRanges(tailOf(songRanges(s), HEAR));
+      else if (btn.dataset.act === "export") runExport({ only: s.id });
       return;
     }
     if (e.target.matches('input[type="checkbox"]')) return;
@@ -766,7 +1111,7 @@
     if (from >= dur() - 0.05) from = 0;
     playRanges([{ a: from, b: dur() }]);
   }
-  function playSong(s) { selectSong(s.id); playRanges([{ a: s.start, b: s.end }]); }
+  function playSong(s) { selectSong(s.id); playRanges(songRanges(s)); }
   function seek(t) {
     S.playhead = clamp(t, 0, dur());
     if (P.plan) playRanges([{ a: S.playhead, b: dur() }]);
@@ -779,8 +1124,13 @@
   }
   function updateLcd() { $("lcdTime").textContent = fmt(S.playhead); }
   function resultRanges() {
-    if (S.trimMode === "keep") return [{ a: S.sel.a, b: S.sel.b }];
-    return [{ a: 0, b: S.sel.a }, { a: S.sel.b, b: dur() }];
+    const xs = S.sections.slice().sort((p, q) => p.a - q.a);
+    if (S.trimMode === "keep") return xs.map((q) => ({ a: q.a, b: q.b }));
+    const out = [];
+    let a = 0;
+    for (const q of xs) { if (q.a > a) out.push({ a, b: q.a }); a = Math.max(a, q.b); }
+    if (dur() > a) out.push({ a, b: dur() });
+    return out;
   }
   function follow() {
     const { t0, t1 } = S.view, span = t1 - t0;
@@ -917,7 +1267,7 @@
     const out = new Array(cols), step = (t1 - t0) / cols;
     if (S.mode === "trim") {
       for (let x = 0; x < cols; x++) {
-        const t = t0 + (x + 0.5) * step, inside = t >= S.sel.a && t < S.sel.b;
+        const t = t0 + (x + 0.5) * step, inside = S.sections.some((q) => t >= q.a && t < q.b);
         out[x] = (S.trimMode === "keep") === inside ? C.wave : C.off;
       }
       return out;
@@ -927,7 +1277,7 @@
       const t = t0 + (x + 0.5) * step;
       while (k < S.songs.length && S.songs[k].end <= t) k++;
       const s = S.songs[k];
-      out[x] = s && t >= s.start && s.on ? C.pal[k % 8] : C.off;
+      out[x] = s && t >= s.start && s.on && !inSkip(s, t) ? C.pal[k % 8] : C.off;
     }
     return out;
   }
@@ -956,11 +1306,18 @@
         ctx.fillStyle = rgba(col, act ? 0.14 : 0.06);
         ctx.fillRect(xa, top, xb - xa, bh);
         if (!s.on) { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
+        for (const k of s.skips || []) {
+          const ka = tToX(k.a), kb = tToX(k.b);
+          ctx.fillStyle = C.well; ctx.fillRect(ka, top, kb - ka, bh);
+          ctx.fillStyle = hatch(ctx); ctx.fillRect(ka, top, kb - ka, bh);
+        }
       });
     } else {
-      const xa = tToX(S.sel.a), xb = tToX(S.sel.b);
-      if (S.trimMode === "keep") { ctx.fillStyle = C.selSoft; ctx.fillRect(xa, top, xb - xa, bh); }
-      else { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
+      S.sections.forEach((q) => {
+        const xa = tToX(q.a), xb = tToX(q.b);
+        if (S.trimMode === "keep") { ctx.fillStyle = C.selSoft; ctx.fillRect(xa, top, xb - xa, bh); }
+        else { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
+      });
     }
 
     // centre line
@@ -1005,24 +1362,42 @@
         }
         ctx.fillStyle = col;
         for (const x of [xa, xb]) if (x >= -1 && x <= W + 1) ctx.fillRect(Math.round(x) - (x === xb ? 1 : 0), 0, act ? 2 : 1, H - RULER);
+        for (const k of s.skips || []) {
+          const ka = tToX(k.a), kb = tToX(k.b);
+          ctx.fillStyle = C.well;
+          ctx.fillRect(ka, 3, kb - ka, LANE - 6);
+          ctx.fillStyle = col;
+          ctx.fillRect(Math.round(ka), LANE, 1, H - RULER - LANE);
+          ctx.fillRect(Math.round(kb), LANE, 1, H - RULER - LANE);
+          if (kb - ka > 50) { ctx.fillStyle = C.muted; ctx.fillText("left out", ka + 6, LANE / 2 + 0.5); }
+        }
       });
       if (hoverEdge) {
         ctx.fillStyle = C.sel;
         ctx.fillRect(Math.round(tToX(hoverEdge.t)) - 1, 0, 3, H - RULER);
       }
     } else {
-      const xa = tToX(S.sel.a), xb = tToX(S.sel.b);
-      const tag = (S.trimMode === "keep" ? "KEEP " : "CUT ") + fmt(S.sel.b - S.sel.a, 1);
-      ctx.fillStyle = rgba(C.sel.startsWith("#") ? C.sel : "#e3b660", 0.35);
-      ctx.fillRect(xa, 3, Math.max(1, xb - xa), LANE - 6);
-      if (xb - xa > 60) { ctx.fillStyle = C.ink; ctx.fillText(tag, Math.max(0, xa) + 6, LANE / 2 + 0.5); }
-      for (const x of [xa, xb]) {
-        ctx.fillStyle = C.sel;
-        ctx.fillRect(Math.round(x) - 1, 0, hoverEdge && Math.abs(tToX(hoverEdge.t) - x) < 1 ? 3 : 2, H - RULER);
-        ctx.beginPath();
-        ctx.roundRect ? ctx.roundRect(x - 5, mid - 14, 10, 28, 3) : ctx.rect(x - 5, mid - 14, 10, 28);
-        ctx.fill();
-      }
+      const many = S.sections.length > 1;
+      S.sections.forEach((q, i) => {
+        const xa = tToX(q.a), xb = tToX(q.b), act = many && i === S.secIdx;
+        if (xb < -10 || xa > W + 10) return;
+        const tag = (many ? i + 1 + "  " : "") + (S.trimMode === "keep" ? "KEEP " : "CUT ") + fmt(q.b - q.a, 1);
+        ctx.fillStyle = rgba(C.sel.startsWith("#") ? C.sel : "#e3b660", act ? 0.6 : 0.35);
+        ctx.fillRect(xa, 3, Math.max(1, xb - xa), LANE - 6);
+        if (xb - xa > 60) {
+          ctx.save();
+          ctx.beginPath(); ctx.rect(Math.max(0, xa) + 4, 0, Math.min(xb, W) - Math.max(0, xa) - 8, LANE); ctx.clip();
+          ctx.fillStyle = C.ink; ctx.fillText(tag, Math.max(0, xa) + 6, LANE / 2 + 0.5);
+          ctx.restore();
+        }
+        for (const x of [xa, xb]) {
+          ctx.fillStyle = C.sel;
+          ctx.fillRect(Math.round(x) - 1, 0, hoverEdge && Math.abs(tToX(hoverEdge.t) - x) < 1 ? 3 : 2, H - RULER);
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(x - 5, mid - 14, 10, 28, 3) : ctx.rect(x - 5, mid - 14, 10, 28);
+          ctx.fill();
+        }
+      });
     }
 
     // ruler
@@ -1093,7 +1468,7 @@
       });
     } else {
       og.fillStyle = rgba(C.sel.startsWith("#") ? C.sel : "#e3b660", 0.8);
-      og.fillRect(x(S.sel.a), OH - 5, Math.max(1, x(S.sel.b) - x(S.sel.a)), 4);
+      for (const q of S.sections) og.fillRect(x(q.a), OH - 5, Math.max(1, x(q.b) - x(q.a)), 4);
     }
     const va = x(S.view.t0), vb = x(S.view.t1);
     if (vb - va < OW - 1) {
@@ -1113,11 +1488,15 @@
 
   function edgesList() {
     const out = [];
-    if (S.mode === "trim") return [{ t: S.sel.a, trim: "a" }, { t: S.sel.b, trim: "b" }];
+    if (S.mode === "trim") {
+      S.sections.forEach((q, i) => { out.push({ t: q.a, trim: "a", i }, { t: q.b, trim: "b", i }); });
+      return out;
+    }
     S.songs.forEach((s, i) => {
       const prev = S.songs[i - 1], last = out[out.length - 1];
       if (prev && last && last.left === prev && Math.abs(prev.end - s.start) < 1e-6) last.right = s;
       else out.push({ t: s.start, left: null, right: s });
+      (s.skips || []).forEach((k, j) => { out.push({ t: k.a, skip: { s, j, side: "a" } }, { t: k.b, skip: { s, j, side: "b" } }); });
       out.push({ t: s.end, left: s, right: null });
     });
     return out;
@@ -1133,9 +1512,16 @@
   function moveEdgeTo(e, t) {
     const d = dur();
     if (e.trim) {
-      if (e.trim === "a") S.sel.a = clamp(t, 0, S.sel.b - 0.01);
-      else S.sel.b = clamp(t, S.sel.a + 0.01, d);
-      e.t = e.trim === "a" ? S.sel.a : S.sel.b;
+      setSecEdge(e.i, e.trim, t);
+      S.secIdx = e.i;
+      e.t = S.sections[e.i][e.trim];
+      return;
+    }
+    if (e.skip) {
+      const { s, j, side } = e.skip, sk = s.skips[j], prev = s.skips[j - 1], next = s.skips[j + 1];
+      if (side === "a") sk.a = clamp(t, prev ? prev.b + 0.05 : s.start + 0.05, sk.b);
+      else sk.b = clamp(t, sk.a, next ? next.a - 0.05 : s.end - 0.05);
+      e.t = sk[side];
       return;
     }
     const L = e.left, R = e.right;
@@ -1154,7 +1540,10 @@
     wave.setPointerCapture(e.pointerId);
     const x = localX(e), t = xToT(x), edge = hitEdge(x);
     if (edge) { drag = { kind: "edge", edge, before: snapshot(), moved: false }; return; }
-    if (S.mode === "trim") { drag = { kind: "select", anchor: t, x0: x, before: snapshot(), moved: false }; return; }
+    if (S.mode === "trim") {
+      drag = { kind: "select", anchor: t, x0: x, before: snapshot(), base: S.sections.map((q) => ({ ...q })), add: e.shiftKey, moved: false };
+      return;
+    }
     if (e.shiftKey) { drag = { kind: "create", anchor: t, x0: x, before: snapshot(), song: null }; return; }
     drag = { kind: "pan", x0: x, v0: { ...S.view }, moved: false };
     wave.style.cursor = "grabbing";
@@ -1177,12 +1566,20 @@
       $("hoverTime").textContent = fmt(drag.edge.t);
       if (drag.edge.left) updateRowTimes(drag.edge.left);
       if (drag.edge.right) updateRowTimes(drag.edge.right);
+      if (drag.edge.skip) updateRowTimes(drag.edge.skip.s);
       if (drag.edge.trim) syncReadouts();
       hoverEdge = drag.edge;
       staticDirty = true;
     } else if (drag.kind === "select") {
       if (Math.abs(x - drag.x0) > 3) drag.moved = true;
-      if (drag.moved) { const a = Math.min(drag.anchor, t), b = Math.max(drag.anchor, t); S.sel = { a, b }; syncReadouts(); staticDirty = true; }
+      if (drag.moved) {
+        const nw = { a: Math.min(drag.anchor, t), b: Math.max(drag.anchor, t) };
+        S.sections = drag.add ? [...drag.base.map((q) => ({ ...q })), nw] : [nw];
+        S.sections.sort((p, q) => p.a - q.a);
+        S.secIdx = S.sections.indexOf(nw);
+        syncReadouts();
+        staticDirty = true;
+      }
     } else if (drag.kind === "pan") {
       if (Math.abs(x - drag.x0) > 4) drag.moved = true;
       if (drag.moved) { const span = drag.v0.t1 - drag.v0.t0, dt = ((x - drag.x0) / W) * span; setView(drag.v0.t0 - dt, drag.v0.t1 - dt); }
@@ -1208,10 +1605,27 @@
     drag = null;
     const x = localX(e), t = xToT(x);
     if (d.kind === "edge") {
-      if (d.moved) { record(d.before); changed(); }
+      if (d.moved) {
+        if (d.edge.skip) normSkips(d.edge.skip.s);
+        if (d.edge.trim) normSections(d.edge.t);
+        record(d.before);
+        changed();
+      }
     } else if (d.kind === "select") {
-      if (d.moved && S.sel.b - S.sel.a > 0.01) { record(d.before); changed(); }
-      else { S.sel = JSON.parse(d.before).sel; seek(t); }
+      const nw = S.sections[S.secIdx];
+      if (d.moved && nw && nw.b - nw.a > 0.01) {
+        normSections((nw.a + nw.b) / 2);
+        record(d.before);
+        changed();
+        if (d.add) status(`${S.sections.length} sections. ${S.trimMode === "keep" ? "They'll be joined in order." : "They'll all be cut out."}`);
+      } else {
+        S.sections = d.base;
+        const k = secAt(t);
+        if (k >= 0) S.secIdx = k;
+        seek(t);
+        syncReadouts();
+        staticDirty = true;
+      }
     } else if (d.kind === "pan") {
       wave.style.cursor = "grab";
       if (!d.moved) {
@@ -1353,17 +1767,38 @@
   };
 
   /* ============================================================== export */
-  let lameLoading = false, lameFailed = false, lameSrc = "";
-  function loadLame() {
-    lameLoading = true;
-    const tryLoad = (src, next) => {
-      const s = document.createElement("script");
-      s.src = src;
-      s.onload = () => { lameLoading = false; lameSrc = new URL(src, location.href).href; syncExport(); };
-      s.onerror = () => { s.remove(); if (next) next(); else { lameLoading = false; lameFailed = true; } };
-      document.head.appendChild(s);
-    };
-    tryLoad("vendor/lame.min.js", () => tryLoad("https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"));
+  // ------------------------------------------- saving without the helper
+  // An installed offline copy has no helper, but Edge and Chrome can write into a
+  // folder the user picks once (File System Access API). The choice is remembered.
+  const localDir = { handle: null, supported: typeof window.showDirectoryPicker === "function" };
+  async function loadLocalDir() {
+    if (helper.on || !localDir.supported) return;
+    try { localDir.handle = (await TBHistory.kvGet("outdir")) || null; } catch (e) { localDir.handle = null; }
+    syncExport();
+  }
+  async function pickLocalDir() {
+    try {
+      const h = await window.showDirectoryPicker({ id: "trimbench-out", mode: "readwrite", startIn: "music" });
+      localDir.handle = h;
+      await TBHistory.kvSet("outdir", h);
+      syncExport();
+      status(`Songs will be saved in the folder "${h.name}".`);
+    } catch (e) {
+      if (e.name !== "AbortError") status("Couldn't use that folder: " + e.message, "warn");
+    }
+  }
+  async function localDirReady() {
+    const h = localDir.handle;
+    if (!h) return false;
+    if ((await h.queryPermission({ mode: "readwrite" })) === "granted") return true;
+    return (await h.requestPermission({ mode: "readwrite" })) === "granted";
+  }
+  async function writeLocal(sub, name, blob) {
+    const dir = sub ? await localDir.handle.getDirectoryHandle(sub, { create: true }) : localDir.handle;
+    const fh = await dir.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(blob);
+    await w.close();
   }
 
   function sliceAudio(ranges, fade) {
@@ -1378,20 +1813,25 @@
       segs.forEach((r, i) => { out.set(S.chans[c].subarray(r.a, r.b), o); o += r.b - r.a; if (c === 0 && i < segs.length - 1) seams.push(o); });
       channels.push(out);
     }
+    if (total > 8) {
+      // joins between pieces always get a short click-free taper
+      const T = Math.max(2, Math.min(Math.round(0.005 * sr), Math.floor(total / 8)));
+      for (const ch of channels) {
+        for (const m of seams) for (let k = 0; k < T; k++) { const gk = k / T; if (m - 1 - k >= 0) ch[m - 1 - k] *= gk; if (m + k < total) ch[m + k] *= gk; }
+      }
+    }
     if (fade > 0 && total > 8) {
       const F = Math.max(2, Math.min(Math.round(fade * sr), Math.floor(total / 3)));
       const curve = new Float32Array(F);
       for (let k = 0; k < F; k++) curve[k] = 0.5 - 0.5 * Math.cos((Math.PI * k) / F);
-      const T = Math.max(2, Math.min(Math.round(0.005 * sr), Math.floor(total / 8)));
       for (const ch of channels) {
         for (let k = 0; k < F; k++) { ch[k] *= curve[k]; ch[total - 1 - k] *= curve[k]; }
-        for (const m of seams) for (let k = 0; k < T; k++) { const gk = k / T; if (m - 1 - k >= 0) ch[m - 1 - k] *= gk; if (m + k < total) ch[m + k] *= gk; }
       }
     }
     return { sampleRate: sr, length: total, channels };
   }
 
-  function exportPlan() {
+  function exportPlan(only) {
     const artist = $("tagArtist").value.trim(), album = $("tagAlbum").value.trim(), year = $("tagYear").value.trim();
     const fade = parseFloat($("optFade").value) || 0;
     if (S.mode === "trim") {
@@ -1399,19 +1839,33 @@
       return [{ id: null, name: base + " (trim)", ranges: resultRanges(), fade, tags: { title: album || (S.src && S.src.title) || "", artist, album, year } }];
     }
     const on = S.songs.filter((s) => s.on);
-    return on.map((s, i) => ({
-      id: s.id, name: `${pad2(i + 1)} - ${safeName(s.title, "Track " + pad2(i + 1))}`, ranges: [{ a: s.start, b: s.end }], fade,
-      tags: { title: s.title, artist, album, year, track: i + 1, total: on.length },
+    let list = on.map((s, i) => ({ s, n: i + 1 }));
+    if (only != null) {
+      // one song: keep the number it has in the full set so the files still line up
+      const s = S.songs.find((x) => x.id === only);
+      if (!s) return [];
+      list = [{ s, n: on.includes(s) ? on.indexOf(s) + 1 : S.songs.indexOf(s) + 1 }];
+    }
+    const total = Math.max(on.length, list.length);
+    return list.map(({ s, n }) => ({
+      id: s.id, name: `${pad2(n)} - ${safeName(s.title, "Track " + pad2(n))}`, ranges: songRanges(s), fade,
+      tags: { title: s.title, artist, album, year, track: n, total },
     }));
   }
 
-  async function runExport() {
+  async function runExport(opts = {}) {
     if (!S.buf || S.exporting) return;
-    const plan = exportPlan();
+    const plan = exportPlan(opts.only);
     if (!plan.length) return;
     const fv = $("optFormat").value, isMp3 = fv !== "wav", kbps = isMp3 ? parseInt(fv.split("-")[1], 10) : 0, ext = isMp3 ? "mp3" : "wav";
-    if (isMp3 && !window.lamejs) { note("The MP3 encoder isn't loaded (no internet?). Choose WAV, or try again in a moment.", "warn"); lameFailed = false; loadLame(); return; }
-    stopPlay();
+    if (isMp3 && !window.lamejs) { note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose WAV, or reinstall Trim Bench.", "warn"); return; }
+    // ask for folder permission first, while the click still counts as a user action
+    let useLocal = false;
+    if (!helper.on && localDir.handle) {
+      try { useLocal = await localDirReady(); } catch (e) { useLocal = false; }
+      if (!useLocal) note("No permission to write to that folder, so the files go to Downloads.", "warn");
+    }
+    // playback keeps going: encoding runs in background workers
     S.exporting = true;
     let cancelled = false;
     const btn = $("btnExport");
@@ -1431,10 +1885,10 @@
     try {
       // several songs encode at once in background workers (falls back to one at a time)
       let lanes = 1;
-      if (isMp3 && plan.length > 1 && lameSrc) {
+      if (isMp3) {
         const want = clamp((navigator.hardwareConcurrency || 2) - 1, 1, 4);
         for (let i = 0; i < Math.min(want, plan.length); i++) {
-          const w = await TE.mp3Worker(lameSrc);
+          const w = await TE.mp3Worker(window.lamejs.toString());
           if (!w) break;
           workers.push(w);
         }
@@ -1457,6 +1911,8 @@
           const q = `?folder=${encodeURIComponent(S.mode === "split" ? folder : "")}&name=${encodeURIComponent(fname)}`;
           await api("/api/save" + q, { body: blob });
           lastFolder = S.mode === "split" ? folder : "";
+        } else if (useLocal) {
+          await writeLocal(S.mode === "split" ? folder : "", fname, blob);
         } else {
           files.push({ name: fname, blob, order: plan.indexOf(it) });
         }
@@ -1472,7 +1928,7 @@
         }
       }));
       if (cancelled) throw new Error("cancelled");
-      if (!helper.on) {
+      if (!helper.on && !useLocal) {
         files.sort((a, b) => a.order - b.order);
         if (files.length === 1) download(files[0].blob, files[0].name);
         else {
@@ -1483,8 +1939,11 @@
         }
       }
       S.dirty = false;
-      const where = helper.on ? (S.mode === "split" ? helper.status.output_dir + "\\" + folder : helper.status.output_dir) : "your Downloads folder";
-      const what = plan.length === 1 ? "1 file" : `${plan.length} songs`;
+      S.projectExported = Date.now();
+      saveProject();
+      const sub = S.mode === "split" ? "\\" + folder : "";
+      const where = helper.on ? helper.status.output_dir + sub : useLocal ? `the folder "${localDir.handle.name}${sub}"` : "your Downloads folder";
+      const what = plan.length === 1 ? `"${plan[0].name}.${ext}"` : `${plan.length} songs`;
       status(`Exported ${what} to ${where}`);
       note(`Saved ${what} to ${where}.`, "ok");
       $("btnOpenFolder").hidden = !helper.on;
@@ -1495,7 +1954,7 @@
       for (const w of workers) w.terminate();
       S.exporting = false;
       sprog(null);
-      btn.onclick = runExport;
+      btn.onclick = () => runExport();
       syncExport();
     }
   }
@@ -1548,34 +2007,58 @@
   $("btnSetOut").onclick = setEndHere;
   $("btnSplitHere").onclick = splitHere;
   $("btnMerge").onclick = mergeNext;
+  $("btnJoin").onclick = joinNext;
+  $("btnAddSec").onclick = addSection;
   $("btnRemove").onclick = removeSong;
   $("btnZoomIn").onclick = () => zoomBy(0.5);
   $("btnZoomOut").onclick = () => zoomBy(2);
   $("btnZoomFit").onclick = () => setView(0, dur());
-  $("btnZoomSel").onclick = () => { const s = activeSong(); if (S.mode === "split" && s) zoomTo(s.start, s.end); else if (S.mode === "trim") zoomTo(S.sel.a, S.sel.b); };
+  $("btnZoomSel").onclick = () => { const s = activeSong(); if (S.mode === "split" && s) zoomTo(s.start, s.end); else if (S.mode === "trim") zoomTo(curSec().a, curSec().b); };
   $("btnFind").onclick = () => findSongs();
-  $("btnPlaySel").onclick = () => playRanges([{ a: S.sel.a, b: S.sel.b }]);
+  $("btnPlaySel").onclick = () => playRanges([{ ...curSec() }]);
   $("btnPlayResult").onclick = () => playRanges(resultRanges());
-  $("btnSelAll").onclick = () => { record(); setSel(0, dur()); };
-  $("btnExport").onclick = runExport;
+  $("btnSelAll").onclick = () => { record(); S.sections = [{ a: 0, b: dur() }]; S.secIdx = 0; changed(); };
+  $("btnExport").onclick = () => runExport();
+  $("btnHistory").onclick = showHistory;
+  $("historySearch").addEventListener("input", renderHistory);
+  $("historyClear").onclick = async () => {
+    if (!confirm("Remove every recording from History? Files you exported are kept.")) return;
+    await TBHistory.clear();
+    S.projectId = null;
+    renderHistory();
+    refreshRecent();
+  };
   $("btnOpenFolder").onclick = () => openFolder();
-  $("destChange").onclick = chooseFolder;
-  for (const id of ["tIn", "tOut"]) {
-    $(id).addEventListener("change", () => {
-      const v = parseTime($(id).value);
-      if (v == null || !S.buf) { syncReadouts(); return; }
-      record();
-      if (id === "tIn") setSel(v, S.sel.b); else setSel(S.sel.a, v);
-    });
-    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
-  }
-  for (const id of ["tagArtist", "tagAlbum", "tagYear"]) $(id).addEventListener("input", syncExport);
+  $("destChange").onclick = () => (helper.on ? chooseFolder() : pickLocalDir());
+  // sections table (single trim)
+  const secBody = $("secBody");
+  secBody.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr");
+    if (!tr) return;
+    const i = +tr.dataset.i, btn = e.target.closest("button");
+    if (btn && btn.dataset.act === "del") { removeSection(i); return; }
+    if (btn && btn.dataset.act === "play") { S.secIdx = i; playRanges([{ ...S.sections[i] }]); syncReadouts(); staticDirty = true; requestDraw(); return; }
+    if (!e.target.matches("input") && S.secIdx !== i) { S.secIdx = i; syncReadouts(); reveal(S.sections[i].a, S.sections[i].b); staticDirty = true; requestDraw(); }
+  });
+  secBody.addEventListener("change", (e) => {
+    const tr = e.target.closest("tr");
+    if (!tr || !e.target.matches("input")) return;
+    const i = +tr.dataset.i, v = parseTime(e.target.value);
+    if (v == null || !S.buf) { syncReadouts(); return; }
+    record();
+    setSecEdge(i, e.target.dataset.edge, v);
+    S.secIdx = i;
+    normSections(S.sections[i] ? (S.sections[i].a + S.sections[i].b) / 2 : null);
+    changed();
+  });
+  secBody.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.blur(); });
+  for (const id of ["tagArtist", "tagAlbum", "tagYear"]) $(id).addEventListener("input", () => { syncExport(); scheduleSave(); });
   $("optFormat").onchange = () => { PREFS.format = $("optFormat").value; savePrefs(); syncExport(); };
   $("optFade").onchange = () => { PREFS.fade = $("optFade").value; savePrefs(); };
   $("optMin").onchange = () => { PREFS.minLen = $("optMin").value; savePrefs(); };
   $("optSens").oninput = () => { PREFS.sens = +$("optSens").value; savePrefs(); };
   $("optSnap").onchange = () => { PREFS.snap = $("optSnap").checked; savePrefs(); };
-  $("optCount").addEventListener("input", () => { $("sensWrap").style.opacity = $("optCount").value ? 0.4 : 1; });
+  $("optCount").addEventListener("input", () => { $("sensWrap").style.opacity = $("optCount").value ? 0.4 : 1; scheduleSave(); });
   $("optCount").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); findSongs(); } });
 
   // menu
@@ -1586,7 +2069,8 @@
     if (!menu.hidden) { closeMenu(); return; }
     for (const b of menu.querySelectorAll("[data-needs]")) {
       const needs = b.dataset.needs.split(" ");
-      b.disabled = (needs.includes("helper") && !helper.on) || (needs.includes("source-yt") && !(S.src && S.src.media));
+      b.disabled = (needs.includes("helper") && !helper.on) || (needs.includes("source-yt") && !(S.src && S.src.media)) ||
+        (needs.includes("folder") && !helper.on && !localDir.supported);
     }
     menu.hidden = false;
     $("btnMenu").setAttribute("aria-expanded", "true");
@@ -1601,7 +2085,7 @@
     else if (cmd === "demo") loadDemo();
     else if (cmd === "keep-source") keepSource();
     else if (cmd === "open-folder") openFolder("");
-    else if (cmd === "choose-folder") chooseFolder();
+    else if (cmd === "choose-folder") { if (helper.on) chooseFolder(); else pickLocalDir(); }
     else if (cmd === "update-ytdlp") updateYtdlp();
     else if (cmd === "theme") cycleTheme();
     else if (cmd === "keys") $("dlgKeys").showModal();
@@ -1671,6 +2155,7 @@
     if (ctrl && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if (ctrl && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (ctrl && e.key.toLowerCase() === "l") { e.preventDefault(); $("urlInput").focus(); return; }
+    if (ctrl && e.key.toLowerCase() === "h") { e.preventDefault(); showHistory(); return; }
     if (ctrl || e.altKey) return;
     if (e.key === "?") { $("dlgKeys").showModal(); return; }
     if (!S.buf) return;
@@ -1695,7 +2180,11 @@
       case "]": setEndHere(); break;
       case "s": case "S": splitHere(); break;
       case "m": case "M": mergeNext(); break;
-      case "Delete": if (S.mode === "split") { e.preventDefault(); removeSong(); } break;
+      case "j": case "J": joinNext(); break;
+      case "Delete":
+        e.preventDefault();
+        if (S.mode === "split") removeSong(); else removeSection(S.secIdx);
+        break;
       case "+": case "=": zoomBy(0.5); break;
       case "-": case "_": zoomBy(2); break;
       case "f": case "F": case "0": setView(0, dur()); break;
@@ -1731,6 +2220,8 @@
   new ResizeObserver(resize).observe($("wave"));
   resize();
   refreshHelper();
-  if (!window.lamejs) loadLame();
-  status(helper.on ? "Ready — open a file or paste a YouTube link." : "Ready — open a file to start. (YouTube links need Trim Bench.pyw.)");
+  loadLocalDir();
+  refreshRecent();
+  window.addEventListener("pagehide", () => { if (S.projectId) saveProject(); });
+  status(helper.on ? "Ready — open a file or paste a YouTube link." : "Ready — open a file to start. Everything works offline; YouTube links need the helper.");
 })();
