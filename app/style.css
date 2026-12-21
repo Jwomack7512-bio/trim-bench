@@ -168,7 +168,8 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
 .splitter:hover, .splitter.drag { background: var(--accent-soft); }
 
 /* ------------------------------------------------------------------- panels */
-.panels { display: grid; grid-template-columns: minmax(380px, 1.7fr) minmax(250px, 300px) minmax(290px, 340px); min-height: 0; background: var(--panel); }
+/* the side columns grow with the window, so the songs list keeps room for its titles at every width */
+.panels { display: grid; grid-template-columns: minmax(380px, 1fr) clamp(236px, calc(18vw + 20px), 300px) clamp(268px, calc(20vw + 30px), 340px); min-height: 0; background: var(--panel); }
 .mode-trim .panels { grid-template-columns: minmax(340px, 1fr) minmax(290px, 360px); }
 .panel { min-height: 0; overflow: hidden auto; padding: 12px 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
 .panel:last-child { border-right: 0; }
@@ -226,14 +227,17 @@ select { cursor: default; }
 .songtable tr { cursor: default; }
 .songtable tbody tr:hover { background: var(--row-hi); }
 .songtable tbody tr.active { background: var(--row-sel); }
-.songtable tbody tr.off td:not(.c-inc) { opacity: .45; }
+.songtable tbody tr.checked { box-shadow: inset 3px 0 0 var(--accent); }
 .c-inc { width: 32px; text-align: center !important; }
-.c-inc input { accent-color: var(--accent); margin: 0; }
+.c-inc input { accent-color: var(--accent); margin: 0; vertical-align: middle; }
 .c-n { width: 44px; font: 12px var(--mono); }
 .c-n .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
 .c-t { width: 92px; }
 .c-len { width: 58px; font: 12px var(--mono); color: var(--muted); }
+.songtable td.c-len { overflow: hidden; text-overflow: ellipsis; }
 .c-act { width: 150px; text-align: right !important; }
+.panel.songs .c-act { width: 176px; }
+.songtable .mini.del:hover { color: var(--danger); }
 .songtable input.tx, .songtable input.tm {
   width: 100%; height: 26px; border: 1px solid transparent; border-radius: 4px; background: none; padding: 0 6px; min-width: 0;
 }
@@ -250,6 +254,7 @@ select { cursor: default; }
 
 /* sections table (single trim) */
 .h2row { display: flex; align-items: center; gap: 10px; }
+.hint.pick { margin: 0; padding: 6px 9px; border-radius: 5px; background: var(--accent-soft); color: var(--ink); }
 .h2row h2, .h2row h3 { flex: 1; }
 .sectable .c-n { width: 30px; }
 .sectable .c-len { width: 64px; }
@@ -322,9 +327,13 @@ select { cursor: default; }
   .transport .tbtn span { display: none; }
   .row2 .tbtn { padding: 0 8px; }
 }
-/* three columns leave the song titles too little room here: drop the Length column */
-@media (min-width: 1041px) and (max-width: 1120px) {
+/* three columns leave the song titles too little room here: drop the Length column, then tighten the row buttons */
+@media (min-width: 1041px) and (max-width: 1150px) {
   .panel.songs .c-len { display: none; }
+}
+@media (min-width: 1041px) and (max-width: 1120px) {
+  .panel.songs .mini { width: 22px; }
+  .panel.songs .c-act { width: 148px; }
 }
 @media (max-width: 1000px) {
   .toolbar > .tbtn span { display: none; }
@@ -332,13 +341,18 @@ select { cursor: default; }
 }
 /* narrow windows: panels stack and scroll */
 @media (max-width: 1040px) {
-  .panels { display: flex; flex-direction: column; overflow-y: auto; }
-  .panel { flex: none; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
+  /* each panel becomes its own card with space around it, so it's clear where one ends and the next begins */
+  .panels { display: flex; flex-direction: column; overflow-y: auto; gap: 10px; padding: 10px 10px 0; background: var(--bg); }
+  .panels .panel, .panel.export .pscroll { flex: none; overflow: visible; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .panels .panel.songs { overflow: hidden; }
+  .panel h2 { color: var(--ink); font-size: 12px; display: flex; align-items: center; gap: 7px; }
+  .panel h2::before { content: ""; width: 3px; height: 13px; border-radius: 2px; background: var(--accent); flex: none; }
+  .phead h2 .count { margin-left: 0; }
   .panel.songs .tablewrap { max-height: 220px; }
   /* stacked: the Save to + Export bar sticks to the bottom of the panel area while the rest scrolls */
-  .panel.export { display: contents; }
-  .panel.export .pscroll { order: 3; flex: none; overflow: visible; border-bottom: 1px solid var(--line); }
-  .panel.export .pfoot { order: 4; position: sticky; bottom: 0; z-index: 2; margin-top: auto; box-shadow: 0 -4px 10px rgba(0,0,0,.18); }
+  .panels .panel.export { display: contents; }
+  .panel.export .pscroll { order: 3; }
+  .panel.export .pfoot { order: 4; position: sticky; bottom: 0; z-index: 2; margin: auto -10px 0; box-shadow: 0 -4px 10px rgba(0,0,0,.18); }
   .panel.find, .panel.trimsel { order: 2; }
   .panel.songs { order: 1; }
   #btnOpenFolder span { display: inline; }

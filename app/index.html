@@ -152,14 +152,14 @@
       <div class="phead">
         <h2>Songs <span class="count" id="songCount"></span></h2>
         <div class="pactions">
-          <button class="tbtn sm" id="btnMerge" title="Merge the selected song with the next one, keeping everything in between (M)"><svg><use href="#i-merge"/></svg>Merge</button>
-          <button class="tbtn sm" id="btnJoin" title="Combine the selected song with the next one, leaving out whatever plays between them (J)"><svg><use href="#i-join"/></svg>Join</button>
-          <button class="tbtn sm" id="btnRemove" title="Remove the selected song from the list (Delete)"><svg><use href="#i-trash"/></svg>Remove</button>
+          <button class="tbtn sm" id="btnMerge" title="Merge: make the checked songs one song, keeping everything that plays between them. With nothing checked, merges the selected song with the next one (M)"><svg><use href="#i-merge"/></svg><span id="btnMergeLbl">Merge</span></button>
+          <button class="tbtn sm" id="btnJoin" title="Join: make the checked songs one song, leaving out whatever plays between them (talking, or songs you didn't check). With nothing checked, joins the selected song with the next one (J)"><svg><use href="#i-join"/></svg><span id="btnJoinLbl">Join</span></button>
+          <button class="tbtn sm" id="btnRemove" title="Remove the checked songs (or the selected one) from the list. Their audio won't be exported"><svg><use href="#i-trash"/></svg><span id="btnRemoveLbl">Remove</span></button>
         </div>
       </div>
       <div class="tablewrap">
         <table class="songtable">
-          <thead><tr><th class="c-inc" title="Export this song">✓</th><th class="c-n">#</th><th class="c-title">Title</th><th class="c-t">Start</th><th class="c-t">End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
+          <thead><tr><th class="c-inc"><input type="checkbox" id="chkAll" title="Check all songs" aria-label="Check or uncheck all songs"></th><th class="c-n">#</th><th class="c-title">Title</th><th class="c-t">Start</th><th class="c-t">End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
           <tbody id="songBody"></tbody>
         </table>
         <div class="tableempty" id="songsEmpty">
@@ -218,6 +218,7 @@
         <button class="tbtn" id="btnPlayResult"><svg><use href="#i-play"/></svg>Preview result</button>
         <button class="tbtn" id="btnSelAll">Select all</button>
       </div>
+      <p class="hint pick" id="songPick" hidden>The songs from <b>Split into songs</b> show as dashed lines. <b>Click a song's name</b> at the top of the waveform to add the whole song; songs play in the order you click them.</p>
       <p class="hint">Drag across the waveform to mark a part. <b>Shift+drag</b> or <b>Add section</b> marks more. With <b>Keep &amp; combine</b>, the parts are joined into one file in the order of the list: drag a row by its dotted handle, or use the arrows, to change it. Drag the amber edges to adjust a part.</p>
     </div>
 
@@ -324,8 +325,8 @@
       <div><kbd>Alt+↑</kbd> <kbd>Alt+↓</kbd><span>Move the selected section earlier / later (Keep &amp; combine)</span></div>
       <div><kbd>[</kbd> <kbd>]</kbd><span>Set start / end at the playhead</span></div>
       <div><kbd>S</kbd><span>Split the song at the playhead</span></div>
-      <div><kbd>M</kbd><span>Merge with the next song (keeps the gap)</span></div>
-      <div><kbd>J</kbd><span>Join with the next song (leaves out the gap)</span></div>
+      <div><kbd>M</kbd><span>Merge the checked songs, or this one and the next (keeps the gap)</span></div>
+      <div><kbd>J</kbd><span>Join the checked songs, or this one and the next (leaves out the gap)</span></div>
       <div><kbd>Delete</kbd><span>Remove the selected song or section</span></div>
       <div><kbd>Ctrl+H</kbd><span>History</span></div>
       <div><kbd>+</kbd> <kbd>−</kbd><span>Zoom in / out</span></div>
@@ -357,7 +358,7 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 2.1</h3>
+    <h3>Trim Bench 2.2</h3>
     <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged file.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>

@@ -1,4 +1,4 @@
-/* Trim Bench 2.1 — app shell: editor, song list, playback, YouTube, export. */
+/* Trim Bench 2.2 — app shell: editor, song list, playback, YouTube, export. */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -111,8 +111,12 @@
   const activeSong = () => S.songs.find((s) => s.id === S.active) || null;
   const songAt = (t) => S.songs.find((s) => t >= s.start && t < s.end) || null;
   function newSong(start, end, title) {
-    return { id: S.nextId++, start, end, title: title || "", auto: !title, on: true };
+    return { id: S.nextId++, start, end, title: title || "", auto: !title, on: false };
   }
+  // A song's checkbox (s.on) picks it for Merge, Join, Remove and Export. Songs start unchecked;
+  // with nothing checked, Export takes every song.
+  const checkedSongs = () => S.songs.filter((s) => s.on);
+  const exportSongs = () => { const c = checkedSongs(); return c.length ? c : S.songs; };
   function tidy() {
     S.songs.sort((a, b) => a.start - b.start);
     let n = 0;
@@ -346,7 +350,7 @@
       chapters: src.chapters || [], description: String(src.description || "").slice(0, 20000),
       duration: dur(), mode: S.mode, state: JSON.parse(snapshot()),
       tags: { artist: $("tagArtist").value, album: $("tagAlbum").value, year: $("tagYear").value },
-      count: $("optCount").value, songCount: S.songs.filter((s) => s.on).length,
+      count: $("optCount").value, songCount: exportSongs().length,
       created: S.projectCreated, updated: Date.now(), exported: S.projectExported, audio: S.projectAudio,
     };
   }
@@ -386,6 +390,8 @@
     if (!S.projectAudio && blob) await keepAudio(blob);
     const st = rec.state || {};
     S.songs = st.songs || [];
+    // before 2.2 every song started checked; all checked now means the same as none checked
+    if (S.songs.length && S.songs.every((s) => s.on)) S.songs.forEach((s) => { s.on = false; });
     S.sections = st.sections || (st.sel ? [st.sel] : S.sections);
     S.secIdx = st.secIdx || 0;
     S.active = st.active != null ? st.active : null;
@@ -678,7 +684,7 @@
 
   function outLength() {
     if (!S.buf) return 0;
-    if (S.mode === "split") return S.songs.filter((s) => s.on).reduce((a, s) => a + songLen(s), 0);
+    if (S.mode === "split") return exportSongs().reduce((a, s) => a + songLen(s), 0);
     const len = S.sections.reduce((a, x) => a + (x.b - x.a), 0);
     return S.trimMode === "keep" ? len : dur() - len;
   }
@@ -697,13 +703,23 @@
       ? `${many ? "The sections are joined into one file, in the order of the list" : "Everything outside the section is dropped"}. Result: <b>${fmt(outLength(), 1)}</b>`
       : `${many ? "The sections are" : "The section is"} cut out and the rest is joined. Result: <b>${fmt(outLength(), 1)}</b>`;
     $("btnPlaySel").innerHTML = '<svg><use href="#i-play"/></svg>' + (many ? "Play section " + secNum(S.secIdx) : "Play section");
-    const n = S.songs.filter((s) => s.on).length;
-    $("songCount").textContent = S.songs.length ? (n === S.songs.length ? n : `${n} of ${S.songs.length}`) : "";
-    $("songsEmpty").hidden = S.songs.length > 0 || !has;
+    $("songPick").hidden = !S.songs.length;
+    const k = checkedSongs().length, all = S.songs.length;
+    $("songCount").textContent = all ? (k ? `${k} of ${all} checked` : all) : "";
+    $("songsEmpty").hidden = all > 0 || !has;
+    const chk = $("chkAll");
+    chk.checked = all > 0 && k === all;
+    chk.indeterminate = k > 0 && k < all;
+    chk.disabled = !all;
+    chk.title = k ? "Uncheck all songs" : "Check all songs";
     const act = activeSong();
-    $("btnMerge").disabled = !act || songIdx(act.id) >= S.songs.length - 1;
+    // Merge / Join work on the checked songs, or on the selected song and the next one
+    $("btnMerge").disabled = k < 2 && (!act || songIdx(act.id) >= all - 1);
     $("btnJoin").disabled = $("btnMerge").disabled;
-    $("btnRemove").disabled = !act;
+    $("btnMergeLbl").textContent = k >= 2 ? `Merge ${k}` : "Merge";
+    $("btnJoinLbl").textContent = k >= 2 ? `Join ${k}` : "Join";
+    $("btnRemoveLbl").textContent = k ? `Remove ${k}` : "Remove";
+    $("btnRemove").disabled = !k && !act;
     for (const id of ["btnFind", "btnTracklist", "btnPlay", "btnStop", "btnHome", "btnSetIn", "btnSetOut", "btnSplitHere",
       "btnZoomIn", "btnZoomOut", "btnZoomFit", "btnZoomSel", "btnPlaySel", "btnPlayResult", "btnSelAll", "btnAddSec"]) $(id).disabled = !has;
     $("btnZoomSel").disabled = !has || (S.mode === "split" ? !act : curSec().b - curSec().a < 0.05);
@@ -713,9 +729,16 @@
   function syncExport() {
     if (S.exporting) return;
     const has = !!S.buf;
-    const n = S.mode === "split" ? S.songs.filter((s) => s.on).length : 1;
+    const n = S.mode === "split" ? exportSongs().length : 1, k = checkedSongs().length;
     const fmtV = $("optFormat").value, isMp3 = fmtV !== "wav";
-    $("exportLabel").textContent = S.mode === "split" ? (n === 1 ? "Export 1 song" : `Export ${n} songs`) : "Export trim";
+    const combo = S.trimMode === "keep" && S.sections.length > 1;
+    $("exportLabel").textContent = S.mode === "split"
+      ? (k && k < S.songs.length ? `Export ${k} checked` : n === 0 ? "Export songs" : n === 1 ? "Export 1 song" : `Export all ${n}`)
+      : combo ? "Export combined" : "Export trim";
+    $("btnExport").title = S.mode === "split"
+      ? (k ? "Exports only the checked songs. Uncheck them all to export every song." : "Exports every song in the list, each as its own file. Check songs to export only those.")
+      : combo ? `Joins the ${S.sections.length} sections into one file, in the order of the Sections list`
+        : S.trimMode === "keep" ? "Exports the marked part as one file" : "Exports the recording with the marked parts cut out";
     $("btnExport").disabled = !has || outLength() < 0.05 || (S.mode === "split" && n === 0);
     const folder = exportFolder();
     const sub = S.mode === "split" && folder ? "\\" + folder : "";
@@ -842,8 +865,9 @@
     const out = [];
     for (const x of xs) {
       const l = out[out.length - 1];
-      // overlapping parts become one, which keeps the earlier place in the play order
-      if (l && x.a <= l.b + 0.005) { l.b = Math.max(l.b, x.b); l.n = Math.min(l.n, x.n); } else out.push(x);
+      // overlapping parts become one, which keeps the earlier place in the play order.
+      // Parts that only touch (two songs side by side) stay separate, so each keeps its own place.
+      if (l && x.a < l.b - 0.005) { l.b = Math.max(l.b, x.b); l.n = Math.min(l.n, x.n); } else { if (l && x.a < l.b) x.a = l.b; out.push(x); }
     }
     xs = out.filter((x) => x.b - x.a >= 0.01);
     xs.slice().sort((p, q) => (p.n - q.n) || (p.a - q.a)).forEach((x, k) => { x.n = k; });
@@ -873,8 +897,14 @@
   }
   function setSecEdge(i, which, t) {
     const x = S.sections[i], prev = S.sections[i - 1], next = S.sections[i + 1];
-    if (which === "a") x.a = clamp(t, prev ? prev.b : 0, x.b - 0.01);
-    else x.b = clamp(t, x.a + 0.01, next ? next.a : dur());
+    // an edge shared with the neighbouring part moves for both
+    if (which === "a") {
+      if (prev && Math.abs(prev.b - x.a) < 1e-6) { x.a = prev.b = clamp(t, prev.a + 0.01, x.b - 0.01); return; }
+      x.a = clamp(t, prev ? prev.b : 0, x.b - 0.01);
+    } else {
+      if (next && Math.abs(next.a - x.b) < 1e-6) { x.b = next.a = clamp(t, x.a + 0.01, next.b - 0.01); return; }
+      x.b = clamp(t, x.a + 0.01, next ? next.a : dur());
+    }
   }
 
   function setStartHere() {
@@ -944,46 +974,79 @@
     changed();
     status(`Added a song from ${fmt(t)}`);
   }
+  // The songs Merge and Join work on: the checked ones, or else the selected song and the next one.
+  function comboSongs() {
+    const c = checkedSongs();
+    if (c.length >= 2) return c;
+    const s = activeSong(), nx = s && S.songs[songIdx(s.id) + 1];
+    return nx ? [s, nx] : null;
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // Merge: one song from the first to the last, keeping everything that plays between them
+  // (songs in between become part of it).
   function mergeNext() {
-    const s = activeSong();
-    if (!s) return;
-    const i = songIdx(s.id), nx = S.songs[i + 1];
-    if (!nx) return;
+    const list = comboSongs();
+    if (!list) { status("Check two or more songs to merge them, or select a song to merge it with the next one."); return; }
+    const i0 = songIdx(list[0].id), i1 = songIdx(list[list.length - 1].id), span = S.songs.slice(i0, i1 + 1), s = span[0];
     record();
-    const skips = [...(s.skips || []), ...(nx.skips || [])];
-    s.end = nx.end;
-    if (skips.length) s.skips = skips;
+    const skips = span.flatMap((x) => x.skips || []);
+    s.end = span[span.length - 1].end;
+    if (skips.length) s.skips = skips; else delete s.skips;
     normSkips(s);
-    S.songs.splice(i + 1, 1);
+    S.songs.splice(i0 + 1, span.length - 1);
+    S.songs.forEach((x) => { x.on = false; });
+    S.active = s.id;
     changed();
-    status(`Merged into ${s.title}, keeping everything in between`);
+    const extra = span.length - list.length;
+    status(`Merged ${span.length} songs into “${s.title}”, keeping everything in between` +
+      (extra ? ` (including the ${plural(extra, "song", "songs")} between them)` : "") + ". Ctrl+Z undoes it.");
   }
-  // Combine with the next song but leave out whatever plays between them.
+  // Join: one song made of the chosen songs only, leaving out whatever plays between them
+  // (a talking break, or unchecked songs in between).
   function joinNext() {
-    const s = activeSong();
-    if (!s) return;
-    const i = songIdx(s.id), nx = S.songs[i + 1];
-    if (!nx) return;
+    const list = comboSongs();
+    if (!list) { status("Check two or more songs to join them, or select a song to join it with the next one."); return; }
+    const i0 = songIdx(list[0].id), i1 = songIdx(list[list.length - 1].id), span = S.songs.slice(i0, i1 + 1), s = span[0];
     record();
-    const skips = [...(s.skips || [])];
-    if (nx.start - s.end > 0.01) skips.push({ a: s.end, b: nx.start });
-    skips.push(...(nx.skips || []));
-    s.end = nx.end;
-    if (skips.length) s.skips = skips;
+    const skips = list.flatMap((x) => x.skips || []);
+    for (let k = 1; k < list.length; k++) if (list[k].start - list[k - 1].end > 0.01) skips.push({ a: list[k - 1].end, b: list[k].start });
+    s.end = span[span.length - 1].end;
+    if (skips.length) s.skips = skips; else delete s.skips;
     normSkips(s);
-    S.songs.splice(i + 1, 1);
+    S.songs.splice(i0 + 1, span.length - 1);
+    S.songs.forEach((x) => { x.on = false; });
+    S.active = s.id;
     changed();
-    status(`Joined into ${s.title}: ${songRanges(s).length} parts, ${fmtShort(songLen(s))} long. Press S inside the gap to split them apart again.`);
+    const dropped = span.length - list.length;
+    status(`Joined ${list.length} songs into “${s.title}”: ${fmtShort(songLen(s))} long` +
+      (dropped ? `. The ${plural(dropped, "song", "songs")} between them ${dropped === 1 ? "was" : "were"} left out` : "") + ". Ctrl+Z undoes it.");
   }
-  function removeSong() {
-    const s = activeSong();
-    if (!s) return;
-    const i = songIdx(s.id);
+  function removeSongs(list) {
+    list = (list || []).filter(Boolean);
+    if (!list.length) return;
+    const i = songIdx(list[0].id);
     record();
-    S.songs.splice(i, 1);
-    S.active = S.songs.length ? S.songs[Math.min(i, S.songs.length - 1)].id : null;
+    S.songs = S.songs.filter((x) => !list.includes(x));
+    if (!S.songs.some((x) => x.id === S.active)) S.active = S.songs.length ? S.songs[clamp(i, 0, S.songs.length - 1)].id : null;
     changed();
-    status(`Removed ${s.title} — its audio won't be exported. Ctrl+Z brings it back.`);
+    status(`Removed ${list.length === 1 ? "“" + list[0].title + "”" : list.length + " songs"} from the list — ${list.length === 1 ? "its" : "their"} audio won't be exported. Ctrl+Z brings ${list.length === 1 ? "it" : "them"} back.`);
+  }
+  const removeSong = () => removeSongs([activeSong()]);
+  const removeChecked = () => { const c = checkedSongs(); removeSongs(c.length ? c : [activeSong()]); };
+  function checkAll() {
+    if (!S.songs.length) return;
+    const on = !S.songs.some((s) => s.on);
+    record();
+    S.songs.forEach((s) => { s.on = on; });
+    changed();
+    status(on ? `All ${S.songs.length} songs checked.` : "All songs unchecked. Export will take every song.");
+  }
+  // a short explanation whenever the checked set changes
+  function checkedHint() {
+    const k = checkedSongs().length;
+    if (k === 1) status("1 song checked. Check another to merge or join them, or export just the checked ones.");
+    else if (k >= 2) status(`${k} songs checked. Merge makes them one song, keeping what plays between them. Join makes them one song and leaves that out.`);
+    else status("Nothing checked. Export will take every song.");
   }
 
 
@@ -1026,10 +1089,10 @@
       const tr = document.createElement("tr");
       tr.dataset.id = s.id;
       if (s.id === S.active) tr.classList.add("active");
-      if (!s.on) tr.classList.add("off");
+      if (s.on) tr.classList.add("checked");
       const color = palette()[i % 8];
       tr.innerHTML =
-        `<td class="c-inc"><input type="checkbox" ${s.on ? "checked" : ""} title="Export this song"></td>` +
+        `<td class="c-inc"><input type="checkbox" ${s.on ? "checked" : ""} title="Check songs to merge, join, remove or export just those"></td>` +
         `<td class="c-n"><span class="sw" style="background:${color}"></span>${pad2(i + 1)}</td>` +
         `<td class="c-title"><input class="tx" spellcheck="false"></td>` +
         `<td class="c-t"><input class="tm st" spellcheck="false"></td>` +
@@ -1039,16 +1102,22 @@
         `<button class="mini" data-act="in" title="Hear the first ${HEAR} seconds"><svg><use href="#i-hear-in"/></svg></button>` +
         `<button class="mini" data-act="out" title="Hear the last ${HEAR} seconds"><svg><use href="#i-hear-out"/></svg></button>` +
         `<button class="mini" data-act="play" title="Play this song (Enter)"><svg><use href="#i-play"/></svg></button>` +
-        `<button class="mini" data-act="export" title="Export just this song"><svg><use href="#i-export"/></svg></button></td>`;
+        `<button class="mini" data-act="export" title="Export just this song"><svg><use href="#i-export"/></svg></button>` +
+        `<button class="mini del" data-act="del" title="Remove this song from the list (Delete)"><svg><use href="#i-trash"/></svg></button></td>`;
       const tx = tr.querySelector(".tx");
       tx.value = s.title;
       tx.placeholder = "Track " + pad2(i + 1);
       tr.querySelector(".st").value = fmt(s.start);
       tr.querySelector(".en").value = fmt(s.end);
-      tr.querySelector(".c-len").textContent = fmtShort(songLen(s)) + (s.skips ? ` · ${s.skips.length + 1} parts` : "");
+      setLenCell(tr, s);
       tb.appendChild(tr);
       rowById.set(s.id, tr);
     });
+  }
+  function setLenCell(tr, s) {
+    const c = tr.querySelector(".c-len"), parts = s.skips ? s.skips.length + 1 : 1;
+    c.textContent = fmtShort(songLen(s)) + (parts > 1 ? ` · ${parts} parts` : "");
+    c.title = parts > 1 ? `${fmtShort(songLen(s))} long, made of ${parts} parts` : "";
   }
   function renderTableActive() {
     for (const [id, tr] of rowById) tr.classList.toggle("active", id === S.active);
@@ -1060,7 +1129,7 @@
     if (!tr) return;
     tr.querySelector(".st").value = fmt(s.start);
     tr.querySelector(".en").value = fmt(s.end);
-    tr.querySelector(".c-len").textContent = fmtShort(songLen(s)) + (s.skips ? ` · ${s.skips.length + 1} parts` : "");
+    setLenCell(tr, s);
   }
   function rowState(id, html) {
     const tr = rowById.get(id);
@@ -1077,6 +1146,7 @@
     if (!s) return;
     const btn = e.target.closest("button");
     if (btn) {
+      if (btn.dataset.act === "del") { removeSongs([s]); return; }
       selectSong(s.id);
       if (btn.dataset.act === "play") playSong(s);
       else if (btn.dataset.act === "in") playRanges(headOf(songRanges(s), HEAR));
@@ -1100,6 +1170,7 @@
       record();
       s.on = t.checked;
       changed();
+      checkedHint();
       return;
     }
     if (t.classList.contains("tx")) {
@@ -1374,11 +1445,12 @@
       return out;
     }
     let k = 0;
+    const any = S.songs.some((s) => s.on);
     for (let x = 0; x < cols; x++) {
       const t = t0 + (x + 0.5) * step;
       while (k < S.songs.length && S.songs[k].end <= t) k++;
       const s = S.songs[k];
-      out[x] = s && t >= s.start && s.on && !inSkip(s, t) ? C.pal[k % 8] : C.off;
+      out[x] = s && t >= s.start && (s.on || !any) && !inSkip(s, t) ? C.pal[k % 8] : C.off;
     }
     return out;
   }
@@ -1400,13 +1472,14 @@
 
     // region backgrounds
     if (S.mode === "split") {
+      const any = S.songs.some((s) => s.on);
       S.songs.forEach((s, i) => {
         const xa = tToX(s.start), xb = tToX(s.end);
         if (xb < 0 || xa > W) return;
         const col = C.pal[i % 8], act = s.id === S.active;
         ctx.fillStyle = rgba(col, act ? 0.14 : 0.06);
         ctx.fillRect(xa, top, xb - xa, bh);
-        if (!s.on) { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
+        if (any && !s.on) { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
         for (const k of s.skips || []) {
           const ka = tToX(k.a), kb = tToX(k.b);
           ctx.fillStyle = C.well; ctx.fillRect(ka, top, kb - ka, bh);
@@ -1478,6 +1551,7 @@
         ctx.fillRect(Math.round(tToX(hoverEdge.t)) - 1, 0, 3, H - RULER);
       }
     } else {
+      if (S.songs.length) drawSongMarks(ctx);
       const many = S.sections.length > 1;
       const nums = many ? new Map((ordered() ? byPlay() : S.sections.map((q, i) => ({ q, i }))).map((o, k) => [o.i, k + 1])) : null;
       S.sections.forEach((q, i) => {
@@ -1513,6 +1587,7 @@
           ctx.fill();
         }
       });
+      drawSongChips(ctx);
     }
 
     // ruler
@@ -1536,6 +1611,91 @@
       const lab = st < 1 ? fmt(t, 1).replace(/^0:/, "") : fmtShort(t);
       ctx.fillText(lab, Math.min(W - ctx.measureText(lab).width - 3, x + 4), H - 6);
     }
+  }
+
+  // Trim & combine: the songs from the Split tab show as dashed lines with clickable names.
+  // Clicking a name adds the whole song as a section (or takes it out again).
+  let songChips = [], hoverChip = null;
+  const CHIP_Y = LANE + 4, CHIP_H = 18;
+  // the whole recording marked as one section, as it is when a file opens
+  const wholeMarked = () => S.sections.length === 1 && S.sections[0].b - S.sections[0].a >= dur() * 0.9;
+  function songCovered(s) {
+    if (wholeMarked()) return false;
+    return songRanges(s).every((r) => S.sections.some((q) => q.a <= r.a + 0.02 && q.b >= r.b - 0.02));
+  }
+  function drawSongMarks(ctx) {
+    ctx.save();
+    ctx.setLineDash([3, 4]);
+    ctx.lineWidth = 1;
+    let lastX = null;
+    S.songs.forEach((s, i) => {
+      for (const t of [s.start, s.end]) {
+        const x = Math.round(tToX(t)) + 0.5;
+        if (x < -1 || x > W + 1 || x === lastX) continue;
+        lastX = x;
+        ctx.strokeStyle = rgba(C.pal[i % 8], 0.8);
+        ctx.beginPath(); ctx.moveTo(x, LANE); ctx.lineTo(x, H - RULER); ctx.stroke();
+      }
+    });
+    ctx.restore();
+  }
+  function drawSongChips(ctx) {
+    songChips = [];
+    if (!S.songs.length) return;
+    ctx.save();
+    ctx.font = `600 11px ${C.font}`;
+    ctx.textBaseline = "middle";
+    S.songs.forEach((s, i) => {
+      const xa = Math.max(0, tToX(s.start)), xb = Math.min(W, tToX(s.end));
+      if (xb - xa < 30) return;
+      const col = C.pal[i % 8], on = songCovered(s), hov = hoverChip === s.id;
+      const label = (on ? "✓ " : "+ ") + (s.auto ? pad2(i + 1) : `${pad2(i + 1)}  ${s.title}`);
+      const x = xa + 4, y = CHIP_Y, w = Math.min(ctx.measureText(label).width + 14, xb - xa - 8);
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(x + 0.5, y + 0.5, w, CHIP_H, 4) : ctx.rect(x + 0.5, y + 0.5, w, CHIP_H);
+      ctx.fillStyle = on ? rgba(col, hov ? 0.5 : 0.36) : rgba(C.well, 0.9);
+      ctx.fill();
+      ctx.strokeStyle = rgba(col, on || hov ? 1 : 0.6);
+      ctx.lineWidth = on || hov ? 1.5 : 1;
+      ctx.stroke();
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x, y, w - 4, CHIP_H); ctx.clip();
+      ctx.fillStyle = on || hov ? C.ink : C.muted;
+      ctx.fillText(label, x + 7, y + CHIP_H / 2 + 1);
+      ctx.restore();
+      songChips.push({ x0: x, x1: x + w, s });
+    });
+    ctx.restore();
+  }
+  function chipAt(x, y) {
+    if (S.mode !== "trim" || y < CHIP_Y - 1 || y > CHIP_Y + CHIP_H + 2) return null;
+    const c = songChips.find((c) => x >= c.x0 - 1 && x <= c.x1 + 1);
+    return c ? c.s : null;
+  }
+  function toggleSongSection(s) {
+    if (!S.buf || !s) return;
+    const name = s.auto ? s.title : `“${s.title}”`, rs = songRanges(s);
+    const own = rs.map((r) => S.sections.findIndex((q) => Math.abs(q.a - r.a) < 0.02 && Math.abs(q.b - r.b) < 0.02));
+    if (own.every((k) => k >= 0)) {
+      // already marked as its own section(s): clicking again takes it out
+      if (own.length >= S.sections.length) { status(`${name} is the only section. Click another song to add it first.`); return; }
+      record();
+      S.sections = S.sections.filter((q, k) => !own.includes(k));
+      normSections();
+      changed();
+      status(`Took ${name} out of the sections.`);
+      return;
+    }
+    record();
+    // the whole recording marked: start over with just this song
+    if (wholeMarked()) S.sections = [];
+    let n = nextN();
+    for (const r of rs) S.sections.push({ a: r.a, b: r.b, n: n++ });
+    normSections(rs[0].a + 0.001);
+    changed();
+    if (S.trimMode === "delete") status(`${name} will be cut out. Click other song names to cut them too.`);
+    else if (S.sections.length > 1) status(`Added ${name} as section ${secNum(S.secIdx)}. Songs play in the order you click them; drag rows in the list to change it.`);
+    else status(`Marked ${name}. Click more song names to add them; they play in the order you click.`);
   }
 
   function compose() {
@@ -1575,8 +1735,9 @@
     og.drawImage(ovc, 0, 0, OW, OH);
     const x = (t) => (t / d) * OW;
     if (S.mode === "split") {
+      const any = S.songs.some((s) => s.on);
       S.songs.forEach((s, i) => {
-        og.fillStyle = rgba(C.pal[i % 8], s.on ? 0.85 : 0.3);
+        og.fillStyle = rgba(C.pal[i % 8], s.on || !any ? 0.85 : 0.3);
         og.fillRect(x(s.start), OH - 5, Math.max(1, x(s.end) - x(s.start) - 1), 4);
         og.fillStyle = rgba(C.pal[i % 8], s.id === S.active ? 0.2 : 0.07);
         og.fillRect(x(s.start), 0, Math.max(1, x(s.end) - x(s.start) - 1), OH - 5);
@@ -1649,9 +1810,12 @@
     e.t = t;
   }
   function localX(e) { return e.clientX - wave.getBoundingClientRect().left; }
+  function localY(e) { return e.clientY - wave.getBoundingClientRect().top; }
 
   wave.addEventListener("pointerdown", (e) => {
     if (!S.buf || e.button !== 0 || !$("busy").hidden) return;
+    const chip = chipAt(localX(e), localY(e));
+    if (chip) { e.preventDefault(); toggleSongSection(chip); return; }
     wave.setPointerCapture(e.pointerId);
     const x = localX(e), t = xToT(x), edge = hitEdge(x);
     if (edge) { drag = { kind: "edge", edge, before: snapshot(), moved: false }; return; }
@@ -1669,6 +1833,13 @@
     S.hoverT = t;
     $("hoverTime").textContent = fmt(t);
     if (!drag) {
+      const chip = chipAt(x, localY(e)), cid = chip ? chip.id : null;
+      if (cid !== hoverChip) {
+        hoverChip = cid;
+        staticDirty = true;
+        wave.title = chip ? (songCovered(chip) ? `“${chip.title}” is marked. Click to take it out.` : `Click to add “${chip.title}” as a section`) : "";
+      }
+      if (chip) { wave.style.cursor = "pointer"; if (hoverEdge) { hoverEdge = null; staticDirty = true; } requestDraw(); return; }
       const he = hitEdge(x);
       if (he !== hoverEdge && !(he && hoverEdge && he.t === hoverEdge.t)) { hoverEdge = he; staticDirty = true; }
       wave.style.cursor = he ? "ew-resize" : S.mode === "trim" ? "text" : e.shiftKey ? "copy" : "grab";
@@ -1756,7 +1927,13 @@
   }
   wave.addEventListener("pointerup", endDrag);
   wave.addEventListener("pointercancel", endDrag);
-  wave.addEventListener("pointerleave", () => { if (!drag) { S.hoverT = null; $("hoverTime").textContent = ""; if (hoverEdge) { hoverEdge = null; staticDirty = true; } requestDraw(); } });
+  wave.addEventListener("pointerleave", () => {
+    if (drag) return;
+    S.hoverT = null; $("hoverTime").textContent = "";
+    if (hoverEdge) { hoverEdge = null; staticDirty = true; }
+    if (hoverChip != null) { hoverChip = null; wave.title = ""; staticDirty = true; }
+    requestDraw();
+  });
   wave.addEventListener("dblclick", (e) => {
     if (!S.buf) return;
     const t = xToT(localX(e));
@@ -1958,7 +2135,7 @@
       const base = safeName(album || (S.src && S.src.title) || "audio", "audio");
       return [{ id: null, name: base + " (trim)", ranges: resultRanges(), fade, tags: { title: album || (S.src && S.src.title) || "", artist, album, year } }];
     }
-    const on = S.songs.filter((s) => s.on);
+    const on = exportSongs();
     let list = on.map((s, i) => ({ s, n: i + 1 }));
     if (only != null) {
       // one song: keep the number it has in the full set so the files still line up
@@ -2129,7 +2306,8 @@
   $("btnMerge").onclick = mergeNext;
   $("btnJoin").onclick = joinNext;
   $("btnAddSec").onclick = addSection;
-  $("btnRemove").onclick = removeSong;
+  $("btnRemove").onclick = removeChecked;
+  $("chkAll").onchange = checkAll;
   $("btnZoomIn").onclick = () => zoomBy(0.5);
   $("btnZoomOut").onclick = () => zoomBy(2);
   $("btnZoomFit").onclick = () => setView(0, dur());

@@ -1,4 +1,4 @@
-# Trim Bench 2.1
+# Trim Bench 2.2
 
 Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV. Everything except fetching YouTube links works offline.
 
@@ -72,16 +72,17 @@ Other ways to mark songs:
 Fixing cuts:
 
 - **Edges:** drag any edge on the waveform. A boundary shared by two songs moves for both.
-- **Checking a cut:** ⇤ / ⇥ in the song list play the first or last 6 seconds of a song, exactly as it will be exported. ⤓ exports just that song.
+- **Checking a cut:** ⇤ / ⇥ in the song list play the first or last 6 seconds of a song, exactly as it will be exported. ⤓ exports just that song. The trash can removes it from the list.
 - **Keys:**
   - `S` splits at the playhead.
-  - `Delete` removes a song; its audio is skipped.
+  - `Delete` removes the selected song; its audio is skipped.
   - `[` / `]` move a start or end to the playhead.
-- **Merge vs Join:**
-  - **Merge** (`M`) combines a song with the next one and keeps everything in between.
-  - **Join** (`J`) combines them but leaves out whatever plays between them. Use it to put two separate parts of a video into one track: remove anything between the two parts, then Join. The left-out stretch shows hatched. Press `S` inside it to split the parts apart again.
+- **Checkboxes:** songs start unchecked. Check the songs you want to work on; the box at the top of the column checks or unchecks them all. *Merge*, *Join*, *Remove* and *Export* then act on the checked songs only. With nothing checked, *Export* takes every song.
+- **Merge vs Join:** both turn the checked songs into one song (with nothing checked, the selected song and the next one).
+  - **Merge** (`M`) keeps everything that plays between them, including any unchecked songs in between.
+  - **Join** (`J`) leaves out whatever plays between them: a talking break, or songs you didn't check. Use it to put two separate parts of a video into one track. The left-out stretch shows hatched. Press `S` inside it to split the parts apart again.
 - **New song over a gap:** Shift+drag.
-- **Leaving a song out:** untick it.
+- **Leaving a song out:** remove it with its trash can, or check only the songs you want before exporting.
 - **Undo:** Ctrl+Z / Ctrl+Y undo and redo everything.
 
 ## Trim & combine
@@ -91,8 +92,9 @@ Use this to keep one part of a recording, or to stitch several parts together in
 - **Select:** drag across the waveform.
 - **Several parts:** Shift+drag, or use *Add section*, to mark more parts. Each section is listed with its own start and end.
 - **What to do with them:**
-  - **Keep & combine** keeps only the marked parts and joins them into one file, in the order of the list.
+  - **Keep & combine** keeps only the marked parts and joins them into one file, in the order of the list. *Export combined* saves that file.
   - **Cut out** removes the marked parts and joins what's left.
+- **Whole songs:** if the recording was split into songs, the songs show as dashed lines with their names at the top of the waveform. Click a name to add that whole song as a section (click again to take it out). Songs play in the order you click them.
 - **Change the order:** drag a section by its dotted handle (⠿), use its ↑ ↓ buttons, or select it and press Alt+↑ / Alt+↓. The number badge on the waveform shows where each part plays. A new section always goes last.
 - **Check it:** *Preview result* plays the parts in the order they'll be saved.
 
@@ -133,7 +135,7 @@ This makes `dist/TrimBench-<version>-Setup.exe`, a self-extracting package built
 To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
 
 ```
-gh release create v2.2 dist/TrimBench-2.2-Setup.exe dist/TrimBench-2.2-Windows.zip --title "Trim Bench 2.2"
+gh release create v2.3 dist/TrimBench-2.3-Setup.exe dist/TrimBench-2.3-Windows.zip --title "Trim Bench 2.3"
 ```
 
 The download link above always points to the newest Release.
