@@ -1,4 +1,4 @@
-/* Trim Bench 2.0 — app shell: editor, song list, playback, YouTube, export. */
+/* Trim Bench 2.1 — app shell: editor, song list, playback, YouTube, export. */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -462,7 +462,7 @@
     const t = document.createElement("b");
     t.textContent = rec.title;
     const sub = document.createElement("span");
-    const parts = [KIND[rec.kind] || "", rec.mode === "trim" ? "single trim" : `${rec.songCount || 0} songs`, fmtShort(rec.duration || 0), "edited " + when(rec.updated)];
+    const parts = [KIND[rec.kind] || "", rec.mode === "trim" ? "trim & combine" : `${rec.songCount || 0} songs`, fmtShort(rec.duration || 0), "edited " + when(rec.updated)];
     if (rec.exported) parts.push("exported " + when(rec.exported));
     if (!compact && !rec.audio && rec.kind !== "demo") parts.push(rec.kind === "youtube" ? "audio not kept, downloads again" : "audio not kept");
     if (!compact && rec.audio) parts.push(sizeText(rec.audio.size));
@@ -694,9 +694,9 @@
     $("trimDel").classList.toggle("on", S.trimMode === "delete");
     const many = S.sections.length > 1;
     $("trimHint").innerHTML = S.trimMode === "keep"
-      ? `${many ? "The sections are joined in order" : "Everything outside the section is dropped"}. Result: <b>${fmt(outLength(), 1)}</b>`
+      ? `${many ? "The sections are joined into one file, in the order of the list" : "Everything outside the section is dropped"}. Result: <b>${fmt(outLength(), 1)}</b>`
       : `${many ? "The sections are" : "The section is"} cut out and the rest is joined. Result: <b>${fmt(outLength(), 1)}</b>`;
-    $("btnPlaySel").innerHTML = '<svg><use href="#i-play"/></svg>' + (many ? "Play section " + (S.secIdx + 1) : "Play section");
+    $("btnPlaySel").innerHTML = '<svg><use href="#i-play"/></svg>' + (many ? "Play section " + secNum(S.secIdx) : "Play section");
     const n = S.songs.filter((s) => s.on).length;
     $("songCount").textContent = S.songs.length ? (n === S.songs.length ? n : `${n} of ${S.songs.length}`) : "";
     $("songsEmpty").hidden = S.songs.length > 0 || !has;
@@ -719,22 +719,29 @@
     $("btnExport").disabled = !has || outLength() < 0.05 || (S.mode === "split" && n === 0);
     const folder = exportFolder();
     const sub = S.mode === "split" && folder ? "\\" + folder : "";
+    let full = "";
     if (helper.on && helper.status) {
-      $("destPath").textContent = helper.status.output_dir + sub;
+      full = helper.status.output_dir + sub;
+      $("destPath").textContent = shortPath(full);
       $("destChange").textContent = "Change…";
       $("destChange").hidden = false;
+      $("btnOpenFolder").hidden = false;
     } else if (localDir.handle) {
+      $("btnOpenFolder").hidden = true; // only the helper can open File Explorer
       $("destPath").textContent = "…\\" + localDir.handle.name + sub;
       $("destChange").textContent = "Change…";
       $("destChange").hidden = false;
     } else {
+      $("btnOpenFolder").hidden = true;
       $("destPath").textContent = S.mode === "split" && n > 1 ? "Downloads, as one .zip" : "Downloads";
       $("destChange").textContent = "Choose a folder…";
       $("destChange").hidden = !localDir.supported;
     }
-    $("destPath").title = $("destPath").textContent;
+    $("destPath").title = full || $("destPath").textContent;
     if (isMp3 && !window.lamejs) note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose WAV, or reinstall Trim Bench.", "warn");
   }
+  // C:\Users\name\Music\Trim Bench\X  ->  Music\Trim Bench\X (easier to read in a narrow panel)
+  function shortPath(p) { return String(p || "").replace(/^[a-z]:\\users\\[^\\]+\\/i, ""); }
   function exportFolder() {
     return safeName($("tagAlbum").value || (S.src && S.src.title) || "", "Trim Bench export");
   }
@@ -807,13 +814,40 @@
   // ------------------------------------------------- single-trim sections
   const curSec = () => S.sections[clamp(S.secIdx, 0, S.sections.length - 1)];
   const secAt = (t) => S.sections.findIndex((x) => t >= x.a && t <= x.b);
+  // Play order. With Keep, the kept parts are joined in the order of the Sections list, which can be rearranged.
+  // Each section carries n, its place in that order; S.sections itself stays in time order for drawing and editing.
+  function fixOrder() { S.sections.forEach((x, i) => { if (typeof x.n !== "number") x.n = i; }); } // older projects: time order
+  function byPlay() { fixOrder(); return S.sections.map((q, i) => ({ q, i })).sort((x, y) => (x.q.n - y.q.n) || (x.q.a - y.q.a)); }
+  const ordered = () => S.trimMode === "keep" && S.sections.length > 1;
+  // the number people see: place in the play order (Keep) or in time (Cut)
+  function secNum(i) { return ordered() ? byPlay().findIndex((o) => o.i === i) + 1 : i + 1; }
+  function nextN() { fixOrder(); return S.sections.reduce((m, q) => Math.max(m, q.n), -1) + 1; }
+  function moveSection(i, to) {
+    if (!ordered() || !S.sections[i]) return;
+    const order = byPlay().map((o) => o.q), q = S.sections[i], from = order.indexOf(q);
+    to = clamp(to, 0, order.length - 1);
+    if (from < 0 || to === from) return;
+    record();
+    order.splice(from, 1);
+    order.splice(to, 0, q);
+    order.forEach((x, k) => { x.n = k; });
+    S.secIdx = i;
+    changed();
+    status(`Moved to place ${to + 1} of ${order.length}. Preview result to hear the new order.`);
+  }
   function normSections(keep) {
     const d = dur();
-    let xs = S.sections.map((x) => ({ a: clamp(Math.min(x.a, x.b), 0, d), b: clamp(Math.max(x.a, x.b), 0, d) })).sort((p, q) => p.a - q.a);
+    fixOrder();
+    let xs = S.sections.map((x) => ({ a: clamp(Math.min(x.a, x.b), 0, d), b: clamp(Math.max(x.a, x.b), 0, d), n: x.n })).sort((p, q) => p.a - q.a);
     const out = [];
-    for (const x of xs) { const l = out[out.length - 1]; if (l && x.a <= l.b + 0.005) l.b = Math.max(l.b, x.b); else out.push(x); }
+    for (const x of xs) {
+      const l = out[out.length - 1];
+      // overlapping parts become one, which keeps the earlier place in the play order
+      if (l && x.a <= l.b + 0.005) { l.b = Math.max(l.b, x.b); l.n = Math.min(l.n, x.n); } else out.push(x);
+    }
     xs = out.filter((x) => x.b - x.a >= 0.01);
-    S.sections = xs.length ? xs : [{ a: 0, b: Math.min(d, 1) }];
+    xs.slice().sort((p, q) => (p.n - q.n) || (p.a - q.a)).forEach((x, k) => { x.n = k; });
+    S.sections = xs.length ? xs : [{ a: 0, b: Math.min(d, 1), n: 0 }];
     const k = keep != null ? S.sections.findIndex((x) => keep >= x.a && keep <= x.b) : -1;
     S.secIdx = k >= 0 ? k : clamp(S.secIdx, 0, S.sections.length - 1);
   }
@@ -825,10 +859,10 @@
     const b = Math.min(a + 30, next ? next.a - 0.01 : d);
     if (b - a < 0.5) { status("No room for another section here — move the playhead to a free spot.", "warn"); return; }
     record();
-    S.sections.push({ a, b });
+    S.sections.push({ a, b, n: nextN() });
     normSections(a + 0.001);
     changed();
-    status(`Added section ${S.secIdx + 1} at ${fmt(a)}. Drag its edges to adjust.`);
+    status(`Added section ${secNum(S.secIdx)} at ${fmt(a)}${ordered() ? ". It plays last" : ""}. Drag its edges to adjust.`);
   }
   function removeSection(i) {
     if (S.sections.length < 2) return;
@@ -852,7 +886,7 @@
       if (t < x.b - 0.01) x.a = t; else { x.a = t; x.b = Math.min(dur(), t + 10); }
       normSections(t);
       changed();
-      status(`Section ${S.secIdx + 1} starts at ${fmt(t)}`);
+      status(`Section ${secNum(S.secIdx)} starts at ${fmt(t)}`);
       return;
     }
     const s = songAt(t) || S.songs.find((x) => x.start >= t);
@@ -872,7 +906,7 @@
       if (t > x.a + 0.01) x.b = t; else { x.b = t; x.a = Math.max(0, t - 10); }
       normSections(t - 0.001);
       changed();
-      status(`Section ${S.secIdx + 1} ends at ${fmt(t)}`);
+      status(`Section ${secNum(S.secIdx)} ends at ${fmt(t)}`);
       return;
     }
     const s = songAt(t) || [...S.songs].reverse().find((x) => x.end <= t);
@@ -956,16 +990,24 @@
   /* ========================================================= sections table */
   function renderSections() {
     const tb = $("secBody");
-    if (tb.contains(document.activeElement)) return; // don't fight someone typing
+    const ae = document.activeElement;
+    if (tb.contains(ae) && ae.matches("input")) return; // don't fight someone typing a time
     tb.textContent = "";
-    const many = S.sections.length > 1;
-    S.sections.forEach((q, i) => {
+    const many = S.sections.length > 1, ord = ordered();
+    $("secTable").classList.toggle("ordered", ord);
+    // Keep: listed in the order they'll play, and that order can be changed. Cut: listed in time order.
+    const rows = ord ? byPlay() : S.sections.map((q, i) => ({ q, i }));
+    rows.forEach(({ q, i }, k) => {
       const tr = document.createElement("tr");
       tr.dataset.i = i;
       if (many && i === S.secIdx) tr.classList.add("active");
-      tr.innerHTML = `<td class="c-n">${i + 1}</td><td><input class="tm" data-edge="a" spellcheck="false"></td>` +
+      tr.innerHTML = `<td class="c-grip">${ord ? '<span class="grip" title="Drag up or down to change the order">⠿</span>' : ""}</td>` +
+        `<td class="c-n">${k + 1}</td><td><input class="tm" data-edge="a" spellcheck="false"></td>` +
         `<td><input class="tm" data-edge="b" spellcheck="false"></td><td class="c-len"></td>` +
-        `<td class="c-act"><button class="mini" data-act="play" title="Play this section"><svg><use href="#i-play"/></svg></button>` +
+        `<td class="c-act">` +
+        (ord ? `<button class="mini" data-act="up" title="Play earlier (Alt+Up)" ${k ? "" : "disabled"}><svg><use href="#i-up"/></svg></button>` +
+          `<button class="mini" data-act="down" title="Play later (Alt+Down)" ${k < rows.length - 1 ? "" : "disabled"}><svg><use href="#i-down"/></svg></button>` : "") +
+        `<button class="mini" data-act="play" title="Play this section"><svg><use href="#i-play"/></svg></button>` +
         `<button class="mini" data-act="del" title="Remove this section (Delete)" ${many ? "" : "disabled"}><svg><use href="#i-x"/></svg></button></td>`;
       tr.querySelector('[data-edge="a"]').value = fmt(q.a);
       tr.querySelector('[data-edge="b"]').value = fmt(q.b);
@@ -1182,8 +1224,8 @@
   }
   function updateLcd() { $("lcdTime").textContent = fmt(S.playhead); }
   function resultRanges() {
+    if (S.trimMode === "keep") return byPlay().map(({ q }) => ({ a: q.a, b: q.b }));
     const xs = S.sections.slice().sort((p, q) => p.a - q.a);
-    if (S.trimMode === "keep") return xs.map((q) => ({ a: q.a, b: q.b }));
     const out = [];
     let a = 0;
     for (const q of xs) { if (q.a > a) out.push({ a, b: q.a }); a = Math.max(a, q.b); }
@@ -1437,16 +1479,30 @@
       }
     } else {
       const many = S.sections.length > 1;
+      const nums = many ? new Map((ordered() ? byPlay() : S.sections.map((q, i) => ({ q, i }))).map((o, k) => [o.i, k + 1])) : null;
       S.sections.forEach((q, i) => {
         const xa = tToX(q.a), xb = tToX(q.b), act = many && i === S.secIdx;
         if (xb < -10 || xa > W + 10) return;
-        const tag = (many ? i + 1 + "  " : "") + (S.trimMode === "keep" ? "KEEP " : "CUT ") + fmt(q.b - q.a, 1);
+        const tag = (S.trimMode === "keep" ? "KEEP " : "CUT ") + fmt(q.b - q.a, 1);
         ctx.fillStyle = rgba(C.sel.startsWith("#") ? C.sel : "#e3b660", act ? 0.6 : 0.35);
         ctx.fillRect(xa, 3, Math.max(1, xb - xa), LANE - 6);
-        if (xb - xa > 60) {
+        let tx = Math.max(0, xa) + 6;
+        if (many) {
+          // round badge with the section's number: the order the kept parts play in.
+          // Narrow parts get it centred above them, so the order shows even when zoomed out.
+          const wide = Math.min(xb, W) - Math.max(0, xa) > 30;
+          const cx = wide ? Math.max(0, xa) + 14 : (xa + xb) / 2, cy = LANE / 2;
+          ctx.fillStyle = C.sel;
+          ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "#15181c"; ctx.textAlign = "center";
+          ctx.fillText(String(nums.get(i)), cx, cy + 0.5);
+          ctx.textAlign = "left";
+          tx = cx + 13;
+        }
+        if (Math.min(xb, W) - tx > 52) {
           ctx.save();
-          ctx.beginPath(); ctx.rect(Math.max(0, xa) + 4, 0, Math.min(xb, W) - Math.max(0, xa) - 8, LANE); ctx.clip();
-          ctx.fillStyle = C.ink; ctx.fillText(tag, Math.max(0, xa) + 6, LANE / 2 + 0.5);
+          ctx.beginPath(); ctx.rect(tx - 2, 0, Math.min(xb, W) - tx - 2, LANE); ctx.clip();
+          ctx.fillStyle = C.ink; ctx.fillText(tag, tx, LANE / 2 + 0.5);
           ctx.restore();
         }
         for (const x of [xa, xb]) {
@@ -1632,8 +1688,9 @@
     } else if (drag.kind === "select") {
       if (Math.abs(x - drag.x0) > 3) drag.moved = true;
       if (drag.moved) {
-        const nw = { a: Math.min(drag.anchor, t), b: Math.max(drag.anchor, t) };
-        S.sections = drag.add ? [...drag.base.map((q) => ({ ...q })), nw] : [nw];
+        const nw = { a: Math.min(drag.anchor, t), b: Math.max(drag.anchor, t), n: 0 };
+        if (drag.add) nw.n = drag.base.reduce((m, q) => Math.max(m, typeof q.n === "number" ? q.n : -1), drag.base.length - 1) + 1;
+        S.sections = drag.add ? [...drag.base.map((q, k) => ({ n: k, ...q })), nw] : [nw];
         S.sections.sort((p, q) => p.a - q.a);
         S.secIdx = S.sections.indexOf(nw);
         syncReadouts();
@@ -2005,7 +2062,7 @@
       S.projectExported = Date.now();
       saveProject();
       const sub = S.mode === "split" ? "\\" + folder : "";
-      const where = helper.on ? helper.status.output_dir + sub : useLocal ? `the folder "${localDir.handle.name}${sub}"` : "your Downloads folder";
+      const where = helper.on ? shortPath(helper.status.output_dir + sub) : useLocal ? `the folder "${localDir.handle.name}${sub}"` : "your Downloads folder";
       const what = plan.length === 1 ? `"${plan[0].name}.${ext}"` : `${plan.length} songs`;
       status(`Exported ${what} to ${where}`);
       note(`Saved ${what} to ${where}.`, "ok");
@@ -2080,7 +2137,7 @@
   $("btnFind").onclick = () => findSongs();
   $("btnPlaySel").onclick = () => playRanges([{ ...curSec() }]);
   $("btnPlayResult").onclick = () => playRanges(resultRanges());
-  $("btnSelAll").onclick = () => { record(); S.sections = [{ a: 0, b: dur() }]; S.secIdx = 0; changed(); };
+  $("btnSelAll").onclick = () => { record(); S.sections = [{ a: 0, b: dur(), n: 0 }]; S.secIdx = 0; changed(); };
   $("btnExport").onclick = () => runExport();
   $("btnHistory").onclick = showHistory;
   $("historySearch").addEventListener("input", renderHistory);
@@ -2091,15 +2148,17 @@
     renderHistory();
     refreshRecent();
   };
-  $("btnOpenFolder").onclick = () => openFolder();
+  // opens this recording's folder once something was saved there, otherwise the main export folder
+  $("btnOpenFolder").onclick = () => openFolder(S.buf && S.mode === "split" ? exportFolder() : lastFolder);
   $("destChange").onclick = () => (helper.on ? chooseFolder() : pickLocalDir());
-  // sections table (single trim)
+  // sections table (trim & combine)
   const secBody = $("secBody");
   secBody.addEventListener("click", (e) => {
     const tr = e.target.closest("tr");
     if (!tr) return;
     const i = +tr.dataset.i, btn = e.target.closest("button");
     if (btn && btn.dataset.act === "del") { removeSection(i); return; }
+    if (btn && (btn.dataset.act === "up" || btn.dataset.act === "down")) { moveSection(i, secNum(i) - 1 + (btn.dataset.act === "up" ? -1 : 1)); return; }
     if (btn && btn.dataset.act === "play") { S.secIdx = i; playRanges([{ ...S.sections[i] }]); syncReadouts(); staticDirty = true; requestDraw(); return; }
     if (!e.target.matches("input") && S.secIdx !== i) { S.secIdx = i; syncReadouts(); reveal(S.sections[i].a, S.sections[i].b); staticDirty = true; requestDraw(); }
   });
@@ -2115,6 +2174,31 @@
     changed();
   });
   secBody.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) e.target.blur(); });
+  // drag a row by its grip to change the play order
+  secBody.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest(".grip");
+    if (!g || e.button !== 0) return;
+    e.preventDefault();
+    const tr = g.closest("tr"), i = +tr.dataset.i, rows = [...secBody.rows], from = rows.indexOf(tr);
+    let to = from;
+    g.setPointerCapture(e.pointerId);
+    tr.classList.add("dragging");
+    const mv = (ev) => {
+      let slot = rows.length; // insert before this row
+      for (let j = 0; j < rows.length; j++) { const r = rows[j].getBoundingClientRect(); if (ev.clientY < r.top + r.height / 2) { slot = j; break; } }
+      to = slot > from ? slot - 1 : slot;
+      rows.forEach((r, k) => {
+        r.classList.toggle("drop-before", to !== from && k === slot);
+        r.classList.toggle("drop-after", to !== from && slot === rows.length && k === rows.length - 1);
+      });
+    };
+    const up = () => {
+      g.removeEventListener("pointermove", mv); g.removeEventListener("pointerup", up); g.removeEventListener("pointercancel", up);
+      rows.forEach((r) => r.classList.remove("drop-before", "drop-after", "dragging"));
+      if (to !== from) moveSection(i, to);
+    };
+    g.addEventListener("pointermove", mv); g.addEventListener("pointerup", up); g.addEventListener("pointercancel", up);
+  });
   for (const id of ["tagArtist", "tagAlbum", "tagYear"]) $(id).addEventListener("input", () => { syncExport(); scheduleSave(); });
   $("optFormat").onchange = () => { PREFS.format = $("optFormat").value; savePrefs(); syncExport(); };
   $("optFade").onchange = () => { PREFS.fade = $("optFade").value; savePrefs(); };
@@ -2172,10 +2256,29 @@
   }
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (PREFS.theme === "system") applyTheme("system"); });
 
+  // A window taller or wider than the screen hides the bottom of the app (Save to, Export).
+  // Trim Bench runs in its own app window, which a page may resize; in a normal tab this does nothing.
+  function fitWindow() {
+    const sc = window.screen, aw = sc.availWidth, ah = sc.availHeight;
+    const al = sc.availLeft || 0, at = sc.availTop || 0;
+    const w = window.outerWidth, h = window.outerHeight, x = window.screenX, y = window.screenY;
+    if (!aw || !ah || !w || !h) return;
+    const slack = 24; // maximized windows hang a few pixels past the edges
+    const tooBig = w > aw + slack || h > ah + slack;
+    const offBottom = y + h > at + ah + slack, offRight = x + w > al + aw + slack;
+    if (!tooBig && !offBottom && !offRight) return;
+    try {
+      const nw = Math.min(w, aw), nh = Math.min(h, ah);
+      window.resizeTo(nw, nh);
+      window.moveTo(Math.max(al, Math.min(x, al + aw - nw)), Math.max(at, Math.min(y, at + ah - nh)));
+    } catch (e) { /* not allowed here */ }
+  }
+
   // splitter
   const splitter = $("splitter");
-  function setPanelH(h) {
-    h = clamp(h, 170, Math.max(170, window.innerHeight - 300));
+  // the stylesheet also caps the panels to the window (100vh - 320px), so a short window never cuts them off
+  function setPanelH(h, fitNow) {
+    h = clamp(h, 170, fitNow ? Math.max(170, window.innerHeight - 320) : 900);
     document.documentElement.style.setProperty("--panel-h", h + "px");
     return h;
   }
@@ -2183,7 +2286,7 @@
     splitter.setPointerCapture(e.pointerId);
     splitter.classList.add("drag");
     const y0 = e.clientY, h0 = $("panels").getBoundingClientRect().height;
-    const mv = (ev) => { PREFS.panelH = setPanelH(h0 - (ev.clientY - y0)); };
+    const mv = (ev) => { PREFS.panelH = setPanelH(h0 - (ev.clientY - y0), true); };
     const up = () => { splitter.classList.remove("drag"); splitter.removeEventListener("pointermove", mv); splitter.removeEventListener("pointerup", up); savePrefs(); };
     splitter.addEventListener("pointermove", mv);
     splitter.addEventListener("pointerup", up);
@@ -2219,6 +2322,11 @@
     if (ctrl && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
     if (ctrl && e.key.toLowerCase() === "l") { e.preventDefault(); $("urlInput").focus(); return; }
     if (ctrl && e.key.toLowerCase() === "h") { e.preventDefault(); showHistory(); return; }
+    if (e.altKey && !ctrl && (e.key === "ArrowUp" || e.key === "ArrowDown") && S.buf && S.mode === "trim" && ordered()) {
+      e.preventDefault();
+      moveSection(S.secIdx, secNum(S.secIdx) - 1 + (e.key === "ArrowUp" ? -1 : 1));
+      return;
+    }
     if (ctrl || e.altKey) return;
     if (e.key === "?") { $("dlgKeys").showModal(); return; }
     if (!S.buf) return;
@@ -2232,6 +2340,15 @@
       case "ArrowLeft": e.preventDefault(); seek(S.playhead - step); reveal(S.playhead, S.playhead); break;
       case "ArrowRight": e.preventDefault(); seek(S.playhead + step); reveal(S.playhead, S.playhead); break;
       case "ArrowUp": case "ArrowDown": {
+        if (S.mode === "trim" && S.sections.length > 1) {
+          e.preventDefault();
+          const list = ordered() ? byPlay() : S.sections.map((q, i) => ({ q, i }));
+          const k = clamp(list.findIndex((o) => o.i === S.secIdx) + (e.key === "ArrowUp" ? -1 : 1), 0, list.length - 1);
+          S.secIdx = list[k].i;
+          reveal(list[k].q.a, list[k].q.b);
+          syncReadouts(); staticDirty = true; requestDraw();
+          break;
+        }
         if (S.mode !== "split" || !S.songs.length) break;
         e.preventDefault();
         let i = songIdx(S.active);
@@ -2277,6 +2394,7 @@
   $("optSens").value = PREFS.sens;
   $("optSnap").checked = PREFS.snap !== false;
   setPanelH(PREFS.panelH || 300);
+  fitWindow();
   applyTheme(PREFS.theme);
   setMode("split", true);
   changed();

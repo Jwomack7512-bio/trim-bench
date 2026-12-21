@@ -40,6 +40,8 @@
     <symbol id="i-join" viewBox="0 0 24 24"><path d="M3 8h6v8H3zM15 8h6v8h-6z"/><path d="M9 12h6" stroke-dasharray="2 2"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
     <symbol id="i-bracket-in" viewBox="0 0 24 24"><path d="M10 4H6v16h4"/><path d="M14 12h6M17 9l3 3-3 3"/></symbol>
     <symbol id="i-bracket-out" viewBox="0 0 24 24"><path d="M14 4h4v16h-4"/><path d="M10 12H4M7 9l-3 3 3 3"/></symbol>
   </defs>
@@ -58,7 +60,7 @@
     </form>
     <div class="seg" role="tablist" aria-label="Mode">
       <button role="tab" data-mode="split" id="modeSplit" title="Cut a long recording into separate songs">Split into songs</button>
-      <button role="tab" data-mode="trim" id="modeTrim" title="Keep or remove one section">Single trim</button>
+      <button role="tab" data-mode="trim" id="modeTrim" title="Keep or cut out parts; kept parts are joined into one file in any order you like">Trim &amp; combine</button>
     </div>
     <div class="spacer"></div>
     <button class="ibtn" id="btnUndo" title="Undo (Ctrl+Z)" disabled><svg><use href="#i-undo"/></svg></button>
@@ -202,13 +204,13 @@
     <!-- selection (trim mode) -->
     <div class="panel trimsel trim-only">
       <div class="h2row"><h2>Sections</h2><button class="tbtn sm" id="btnAddSec" title="Add another section at the playhead"><svg><use href="#i-plus"/></svg>Add section</button></div>
-      <table class="songtable sectable">
-        <thead><tr><th class="c-n">#</th><th>Start</th><th>End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
+      <table class="songtable sectable" id="secTable">
+        <thead><tr><th class="c-grip"></th><th class="c-n">#</th><th>Start</th><th>End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
         <tbody id="secBody"></tbody>
       </table>
       <div class="seg wide" role="radiogroup" aria-label="What to cut">
-        <button role="radio" data-trim="keep" id="trimKeep">Keep selection</button>
-        <button role="radio" data-trim="delete" id="trimDel">Remove selection</button>
+        <button role="radio" data-trim="keep" id="trimKeep" title="Keep only the marked parts and join them">Keep &amp; combine</button>
+        <button role="radio" data-trim="delete" id="trimDel" title="Cut the marked parts out and keep the rest">Cut out</button>
       </div>
       <p class="hint" id="trimHint"></p>
       <div class="row2">
@@ -216,11 +218,12 @@
         <button class="tbtn" id="btnPlayResult"><svg><use href="#i-play"/></svg>Preview result</button>
         <button class="tbtn" id="btnSelAll">Select all</button>
       </div>
-      <p class="hint">Drag across the waveform to select. <b>Shift+drag</b> (or Add section) to mark more parts: kept sections are joined in order into one file. Drag the amber edges to adjust.</p>
+      <p class="hint">Drag across the waveform to mark a part. <b>Shift+drag</b> or <b>Add section</b> marks more. With <b>Keep &amp; combine</b>, the parts are joined into one file in the order of the list: drag a row by its dotted handle, or use the arrows, to change it. Drag the amber edges to adjust a part.</p>
     </div>
 
     <!-- export (both modes) -->
     <div class="panel export">
+     <div class="pscroll">
       <h2>Export</h2>
       <div class="field two">
         <div><label for="tagArtist">Artist</label><input id="tagArtist" spellcheck="false"></div>
@@ -249,6 +252,9 @@
           </select>
         </div>
       </div>
+     </div>
+     <!-- always on screen, even when the panel is short or the panels are stacked -->
+     <div class="pfoot">
       <div class="dest" id="dest">
         <span class="lbl">Save to</span>
         <span class="path" id="destPath">Your Downloads folder</span>
@@ -256,9 +262,10 @@
       </div>
       <div class="exportrow">
         <button class="tbtn primary wide" id="btnExport"><svg><use href="#i-export"/></svg><span id="exportLabel">Export</span></button>
-        <button class="tbtn" id="btnOpenFolder" hidden title="Open the folder in Explorer"><svg><use href="#i-folder"/></svg></button>
+        <button class="tbtn" id="btnOpenFolder" hidden title="Show the saved songs in File Explorer"><svg><use href="#i-folder"/></svg><span>Open folder</span></button>
       </div>
       <p class="note" id="exportNote"></p>
+     </div>
     </div>
   </section>
 
@@ -313,7 +320,8 @@
       <div><kbd>Enter</kbd><span>Play the selected song from its start</span></div>
       <div><kbd>Home</kbd> <kbd>End</kbd><span>Jump to start / end</span></div>
       <div><kbd>←</kbd> <kbd>→</kbd><span>Move the playhead 1 s (Shift: 10 s)</span></div>
-      <div><kbd>↑</kbd> <kbd>↓</kbd><span>Select the previous / next song</span></div>
+      <div><kbd>↑</kbd> <kbd>↓</kbd><span>Select the previous / next song or section</span></div>
+      <div><kbd>Alt+↑</kbd> <kbd>Alt+↓</kbd><span>Move the selected section earlier / later (Keep &amp; combine)</span></div>
       <div><kbd>[</kbd> <kbd>]</kbd><span>Set start / end at the playhead</span></div>
       <div><kbd>S</kbd><span>Split the song at the playhead</span></div>
       <div><kbd>M</kbd><span>Merge with the next song (keeps the gap)</span></div>
@@ -349,7 +357,7 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 2.0</h3>
+    <h3>Trim Bench 2.1</h3>
     <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged file.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>

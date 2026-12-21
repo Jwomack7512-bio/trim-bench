@@ -40,7 +40,15 @@
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; overflow: hidden; }
+html, body { height: 100%; margin: 0; }
+/* the app fills the window; if the window is smaller than the app can go, the page scrolls instead of cutting off the bottom */
+body { overflow: auto; }
+/* always-visible scrollbars (Edge's overlay ones hide until you hover, so people miss them) */
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid transparent; border-radius: 6px; background-clip: padding-box; min-height: 28px; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
+::-webkit-scrollbar-corner { background: transparent; }
 body { background: var(--bg); color: var(--ink); font: 13px/1.4 var(--font); -webkit-font-smoothing: antialiased; user-select: none; }
 input, textarea, select, button { font: inherit; color: inherit; }
 input, textarea { user-select: text; }
@@ -51,8 +59,9 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .app {
-  height: 100vh; display: grid;
-  grid-template-rows: auto auto minmax(150px, 1fr) auto 5px var(--panel-h, 300px) auto;
+  height: 100vh; min-height: 480px; display: grid;
+  /* the bottom panels shrink with the window (down to 170 px) so the waveform keeps some room */
+  grid-template-rows: auto auto minmax(110px, 1fr) auto 5px minmax(170px, min(var(--panel-h, 300px), calc(100vh - 320px))) auto;
 }
 .mode-trim .split-only, .mode-split .trim-only { display: none !important; }
 .spacer { flex: 1; }
@@ -76,7 +85,7 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
 .linkbtn:hover { text-decoration: underline; }
 
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--raised); height: 30px; }
-.seg button { border: 0; background: none; padding: 0 12px; font-size: 12.5px; color: var(--muted); border-right: 1px solid var(--line); cursor: default; }
+.seg button { white-space: nowrap; border: 0; background: none; padding: 0 12px; font-size: 12.5px; color: var(--muted); border-right: 1px solid var(--line); cursor: default; }
 .seg button:last-child { border-right: 0; }
 .seg button:hover { color: var(--ink); }
 .seg button.on { background: var(--accent-soft); color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
@@ -88,7 +97,7 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
   display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 48px;
   background: var(--chrome); border-bottom: 1px solid var(--line);
 }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-right: 6px; letter-spacing: -.01em; }
+.brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 600; font-size: 14px; margin-right: 6px; letter-spacing: -.01em; }
 .brand .logo { width: 22px; height: 22px; }
 .urlbox {
   display: flex; align-items: center; gap: 6px; height: 32px; flex: 1 1 260px; max-width: 560px; min-width: 200px;
@@ -194,10 +203,20 @@ select { cursor: default; }
 .times { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .time { font: 14px var(--mono) !important; }
 .ro { font: 500 14px/28px var(--mono); }
-.dest { display: flex; align-items: baseline; gap: 8px; font-size: 12px; min-width: 0; }
-.dest .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); direction: rtl; text-align: left; }
+/* "Save to … Change…" on one line, the folder on its own line underneath (wraps, never cut off) */
+.dest { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 2px 8px; font-size: 12px; min-width: 0; }
+.dest .lbl { color: var(--muted); }
+.dest .linkbtn { grid-row: 1; grid-column: 2; }
+.dest .path { grid-column: 1 / -1; min-width: 0; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; line-height: 1.35;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .exportrow { display: flex; gap: 6px; }
 .exportrow .tbtn { height: 34px; }
+/* export panel: the settings scroll, Save to + Export stay pinned at the bottom */
+.panel.export { padding: 0; gap: 0; overflow: hidden; }
+.panel.export .pscroll { flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 10px; }
+.panel.export .pfoot { flex: none; display: flex; flex-direction: column; gap: 7px; padding: 9px 14px 10px; border-top: 1px solid var(--line); background: var(--panel); }
+.pfoot .note { min-height: 0; }
+.pfoot .note:empty { display: none; }
 
 /* songs table */
 .tablewrap { position: relative; flex: 1; overflow: auto; min-height: 0; }
@@ -235,6 +254,16 @@ select { cursor: default; }
 .sectable .c-n { width: 30px; }
 .sectable .c-len { width: 64px; }
 .sectable .c-act { width: 62px; }
+/* play-order controls (Keep & combine with two or more parts) */
+.sectable .c-grip { display: none; width: 24px; padding: 0 !important; text-align: center; }
+.sectable.ordered .c-grip { display: table-cell; }
+.sectable.ordered .c-act { width: 116px; }
+.grip { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 26px; color: var(--faint); font-size: 15px; cursor: grab; user-select: none; touch-action: none; border-radius: 4px; }
+.grip:hover { color: var(--ink); background: var(--raised-hi); }
+.sectable tr.dragging { opacity: .55; }
+.sectable tr.dragging .grip { cursor: grabbing; }
+.sectable tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
+.sectable tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .songtable .mini:disabled { opacity: .3; }
 
 /* history */
@@ -286,14 +315,35 @@ select { cursor: default; }
 @media (max-width: 1180px) {
   .panels { grid-template-columns: minmax(300px, 1fr) 236px 268px; }
   .panel { padding: 10px 11px; }
+  .panel.export .pscroll { padding: 10px 11px 8px; }
+  .panel.export .pfoot { padding: 8px 11px 9px; }
+  #btnOpenFolder span { display: none; }
   .srcmeta div:nth-child(3) { display: none; }
   .transport .tbtn span { display: none; }
   .row2 .tbtn { padding: 0 8px; }
 }
-@media (max-width: 900px) {
+/* three columns leave the song titles too little room here: drop the Length column */
+@media (min-width: 1041px) and (max-width: 1120px) {
+  .panel.songs .c-len { display: none; }
+}
+@media (max-width: 1000px) {
+  .toolbar > .tbtn span { display: none; }
+  .toolbar > .tbtn { padding: 0 8px; }
+}
+/* narrow windows: panels stack and scroll */
+@media (max-width: 1040px) {
   .panels { display: flex; flex-direction: column; overflow-y: auto; }
   .panel { flex: none; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
-  .panel.songs .tablewrap { max-height: 260px; }
+  .panel.songs .tablewrap { max-height: 220px; }
+  /* stacked: the Save to + Export bar sticks to the bottom of the panel area while the rest scrolls */
+  .panel.export { display: contents; }
+  .panel.export .pscroll { order: 3; flex: none; overflow: visible; border-bottom: 1px solid var(--line); }
+  .panel.export .pfoot { order: 4; position: sticky; bottom: 0; z-index: 2; margin-top: auto; box-shadow: 0 -4px 10px rgba(0,0,0,.18); }
+  .panel.find, .panel.trimsel { order: 2; }
+  .panel.songs { order: 1; }
+  #btnOpenFolder span { display: inline; }
+}
+@media (max-width: 900px) {
   .sourcebar .srcmeta div:nth-child(2) { display: none; }
 }
 @media (max-width: 820px) {

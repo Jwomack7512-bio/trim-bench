@@ -1,14 +1,14 @@
-# Trim Bench 2.0
+# Trim Bench 2.1
 
 Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV. Everything except fetching YouTube links works offline.
 
 ### ⬇ [Download Trim Bench for Windows](https://github.com/Jwomack7512-bio/trim-bench/releases/latest)
 
-On the download page, get **`TrimBench-2.0-Setup.exe`** and double-click it. That's the whole install. It needs Windows 10 or 11.
+On the download page, get **`TrimBench-…-Setup.exe`** and double-click it. That's the whole install. It needs Windows 10 or 11.
 
 ## Installing on a Windows PC
 
-Download **`TrimBench-2.0-Setup.exe`** (or the `.zip`) from the [Releases page](https://github.com/Jwomack7512-bio/trim-bench/releases/latest). To build those files yourself, see [Building the installers](#building-the-installers).
+Download **`TrimBench-…-Setup.exe`** (or the `.zip`) from the [Releases page](https://github.com/Jwomack7512-bio/trim-bench/releases/latest). To build those files yourself, see [Building the installers](#building-the-installers).
 
 - **Setup.exe**: double-click it. Because it isn't code-signed, Windows may show *"Windows protected your PC"*. Click *More info → Run anyway*.
 - **Zip**: right-click → *Extract All*, then double-click **`Install Trim Bench.cmd`** in the extracted folder.
@@ -84,13 +84,17 @@ Fixing cuts:
 - **Leaving a song out:** untick it.
 - **Undo:** Ctrl+Z / Ctrl+Y undo and redo everything.
 
-## Single trim
+## Trim & combine
+
+Use this to keep one part of a recording, or to stitch several parts together into one file.
 
 - **Select:** drag across the waveform.
 - **Several parts:** Shift+drag, or use *Add section*, to mark more parts. Each section is listed with its own start and end.
-- **What to cut:**
-  - **Keep** joins the sections in order into one file.
-  - **Remove** cuts them all out and joins what's left.
+- **What to do with them:**
+  - **Keep & combine** keeps only the marked parts and joins them into one file, in the order of the list.
+  - **Cut out** removes the marked parts and joins what's left.
+- **Change the order:** drag a section by its dotted handle (⠿), use its ↑ ↓ buttons, or select it and press Alt+↑ / Alt+↓. The number badge on the waveform shows where each part plays. A new section always goes last.
+- **Check it:** *Preview result* plays the parts in the order they'll be saved.
 
 Every join gets a short click-free taper.
 
@@ -112,7 +116,7 @@ History keeps the 25 most recent recordings, on this computer only. Larger files
 
 ## Keyboard
 
-`Space` play/pause · `Enter` play selected song · `←/→` move 1 s (Shift: 10 s) · `↑/↓` previous/next song · `[` `]` set start/end · `S` split · `M` merge · `J` join · `Delete` remove song/section · `+`/`−` zoom · `Z` zoom to song · `F` show all · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+O` open · `Ctrl+E` export · `Ctrl+H` history · `?` all shortcuts. Scroll the waveform to zoom, Shift+scroll to move.
+`Space` play/pause · `Enter` play selected song · `←/→` move 1 s (Shift: 10 s) · `↑/↓` previous/next song or section · `Alt+↑/↓` move a section earlier/later · `[` `]` set start/end · `S` split · `M` merge · `J` join · `Delete` remove song/section · `+`/`−` zoom · `Z` zoom to song · `F` show all · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+O` open · `Ctrl+E` export · `Ctrl+H` history · `?` all shortcuts. Scroll the waveform to zoom, Shift+scroll to move.
 
 ## Building the installers
 
@@ -120,16 +124,16 @@ History keeps the 25 most recent recordings, on this computer only. Larger files
 python installer/build.py
 ```
 
-This makes `dist/TrimBench-2.0-Setup.exe`, a self-extracting package built with IExpress (part of Windows), and `dist/TrimBench-2.0-Windows.zip`.
+This makes `dist/TrimBench-<version>-Setup.exe`, a self-extracting package built with IExpress (part of Windows), and `dist/TrimBench-<version>-Windows.zip`.
 
 - **Bundled Python:** both carry the official embeddable Python 3.14 from python.org. It's downloaded once into `installer/.cache`, and its Python Software Foundation signature is checked.
 - **Without Python:** `--no-python` makes a small package that relies on the PC's own Python.
 - **Not committed:** `dist/` and `installer/.cache/`.
 
-To publish a new version, raise the version in `trim_bench.py`, `installer/build.py` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
+To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
 
 ```
-gh release create v2.1 dist/TrimBench-2.1-Setup.exe dist/TrimBench-2.1-Windows.zip --title "Trim Bench 2.1"
+gh release create v2.2 dist/TrimBench-2.2-Setup.exe dist/TrimBench-2.2-Windows.zip --title "Trim Bench 2.2"
 ```
 
 The download link above always points to the newest Release.
