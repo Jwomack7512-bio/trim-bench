@@ -24,7 +24,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $AppName = 'Trim Bench'
-$Version = '2.2'
+$Version = '2.4'
 $RegKey  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TrimBench'
 Add-Type -AssemblyName System.Windows.Forms
 

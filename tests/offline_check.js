@@ -44,7 +44,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log(title === "done" ? out : "timed out:\n" + out);
   ws.close();
   const r = JSON.parse(title === "done" ? out : "{}");
-  const pass = r.lamejs && r.mp3Worker && r.mp3WorkerBytes > 1000 && r.decodeRate === 48000 && r.indexedDB === true && r.demoSongsFound === 5 && !r.error;
+  const pass = r.lamejs && r.mp3Worker && r.mp3WorkerBytes > 1000 && r.decodeRate === 48000 && r.indexedDB === true && r.demoSongsFound === 5 && !r.error &&
+    r.soundWorker && r.soundSamples === 0 && Math.abs(r.matchedLufs + 14) < 0.5 && r.effectsLength === 0 && r.effectsDifference === 0 && r.flacWorker && r.flacWrongSamples === 0 &&
+    (!r.m4a || (r.m4aLengthOff === 0 && r.m4aErrorDb < -15 && r.m4aFrom32k === 48000));
   console.log(pass ? "PASS  offline mode" : "FAIL  offline mode");
   process.exitCode = pass ? 0 : 1;
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => {

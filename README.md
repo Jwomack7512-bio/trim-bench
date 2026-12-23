@@ -1,6 +1,6 @@
-# Trim Bench 2.2
+# Trim Bench 2.4
 
-Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3 or WAV. Everything except fetching YouTube links works offline.
+Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3, M4A, FLAC or WAV. Everything except fetching YouTube links works offline.
 
 ### ⬇ [Download Trim Bench for Windows](https://github.com/Jwomack7512-bio/trim-bench/releases/latest)
 
@@ -98,7 +98,33 @@ Use this to keep one part of a recording, or to stitch several parts together in
 - **Change the order:** drag a section by its dotted handle (⠿), use its ↑ ↓ buttons, or select it and press Alt+↑ / Alt+↓. The number badge on the waveform shows where each part plays. A new section always goes last.
 - **Check it:** *Preview result* plays the parts in the order they'll be saved.
 
-Every join gets a short click-free taper.
+Every join gets a short click-free taper, or a crossfade if you choose one in the **Sound** tab.
+
+## Sound
+
+The **Sound** tab sits beside *Find songs* (or *Sections*) in the lower panel. Its heading says what you're changing: the checked songs, or else the selected song. In Trim & combine it's the selected section, and with *Cut out* it's the whole result.
+
+It has four pages. A dot marks the ones where something has been changed, and double-clicking a slider puts it back.
+
+- **Volume**
+  - *Volume:* from 24 dB quieter to 12 dB louder.
+  - *Fade in / Fade out:* up to 20 seconds each, drawn as slopes on the waveform. *Default* follows the *Edges* setting under Export; *None* starts or ends at full volume.
+- **Tone:** bass, middle and treble, or a preset such as *More bass* or *Clearer voice*.
+- **Speed**
+  - *Speed:* half to double, at the same pitch.
+  - *Pitch:* up to an octave higher or lower, at the same speed.
+  - Small changes sound best. Big ones sound a little processed.
+- **Clean up**
+  - *Noise:* turns down steady noise such as tape hiss or a fan. It learns the noise from the quietest moments of the song, or from a stretch you mark with *Mark the noise…*. It can't take out voices, or music in the background.
+  - *Hum:* takes out the low buzz of mains power, 60 Hz in the Americas and 50 Hz in most other places.
+  - *Shorten silences:* cuts long silences down to a short pause. The cuts are hatched on the waveform, and nothing is lost: set it back to *Off* and they return.
+
+**Apply to all** gives every song the same sound, and **Reset** goes back to the original. These work on the recording as a whole:
+
+- **Match volume:** makes every song (or section) equally loud, and says how much each one changes. It uses the broadcast loudness standard (ITU-R BS.1770) with a target of −14 LUFS, about what streaming services use. The Volume slider then works from that level.
+- **Crossfade between parts** (Trim & combine): blends the end of each part into the start of the next over 1 to 10 seconds. The parts overlap, so the result gets shorter. A section's own fade replaces the crossfade's curve on that side.
+
+What you hear is what gets saved: playing and exporting use the same sound engine. When something is made louder or has effects on it, a limiter keeps the peaks under −1 dB so it doesn't distort. The recording itself never changes, and songs with sound settings show a small mark beside the title.
 
 ## History
 
@@ -111,9 +137,12 @@ History keeps the 25 most recent recordings, on this computer only. Larger files
 
 ## Export
 
-- **Formats:** MP3 (128–320 kbps) or 16-bit WAV. Several songs encode at once in the background, and playback keeps going while you export.
+- **Formats:** several songs encode at once in the background, and playback keeps going while you export.
+  - **MP3** (128–320 kbps) plays everywhere.
+  - **M4A** (128 or 192 kbps) sounds a little better than MP3 at the same size. It's made by the encoder built into Edge and Windows, so the choice is hidden on PCs that don't have it.
+  - **FLAC** and **WAV** (both 16-bit) keep the full quality. FLAC files are smaller and hold tags better.
 - **Tags:** title, artist, album, track number (n/total) and year. WAV files get INFO tags.
-- **Edges:** click-free 5 ms tapers by default, or 0.5 s / 1.5 s / 3 s fades.
+- **Edges:** click-free 5 ms tapers by default, or 0.5 s / 1.5 s / 3 s fades. A song's own fades, set in the Sound tab, replace this.
 - **Where files go:** `Music\Trim Bench\<Album>\01 - Title.mp3` with the helper, or a folder you pick in offline mode. Change it under *Export → Change…*.
 
 ## Keyboard
@@ -135,7 +164,7 @@ This makes `dist/TrimBench-<version>-Setup.exe`, a self-extracting package built
 To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
 
 ```
-gh release create v2.3 dist/TrimBench-2.3-Setup.exe dist/TrimBench-2.3-Windows.zip --title "Trim Bench 2.3"
+gh release create v2.5 dist/TrimBench-2.5-Setup.exe dist/TrimBench-2.5-Windows.zip --title "Trim Bench 2.5"
 ```
 
 The download link above always points to the newest Release.
@@ -146,12 +175,12 @@ The download link above always points to the newest Release.
 | --- | --- |
 | `Trim Bench.pyw` | launcher |
 | `trim_bench.py` | local helper: serves the app on 127.0.0.1, runs yt-dlp, saves exports (Python 3.8+, standard library only) |
-| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector, `history.js` the History storage, `longaudio.js` reads long WebM/Opus recordings in pieces |
+| `app/` | the editor (HTML/CSS/JS). `split.js` is the song detector, `history.js` the History storage, `longaudio.js` reads long WebM/Opus recordings in pieces, `dsp.js` is the sound engine (volume, matching, fades, crossfades, limiter, tone, speed, pitch, noise cleanup), `formats.js` writes FLAC and M4A |
 | `app/vendor/lame.min.js` | lamejs 1.2.1 MP3 encoder (LGPL, from the LAME project, lame.sourceforge.net). See `LAMEJS-LICENSE.txt` |
 | `installer/` | `install.ps1`, `uninstall.ps1`, `Install Trim Bench.cmd`, the icon, and `build.py` |
 | `tools/` | yt-dlp.exe and, if needed, deno.exe, once YouTube is set up (not committed) |
 | `cache/` | downloaded audio, cleared after 2 days |
 | `config.json` | your export folder, once changed |
-| `tests/` | `node tests/split_test.js` (song detector on generated compilations), `node tests/offline_check.js` (offline mode in headless Edge) |
+| `tests/` | `node tests/split_test.js` (song detector on generated compilations), `node tests/dsp_test.js` and `node tests/effects_test.js` (sound engine), `node tests/offline_check.js` (offline mode in headless Edge) |
 
 The helper only listens on this computer (127.0.0.1) and only accepts requests from the Trim Bench window. Nothing is uploaded anywhere.

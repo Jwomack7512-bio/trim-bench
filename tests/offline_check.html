@@ -8,6 +8,8 @@
 <script src="../app/split.js"></script>
 <script src="../app/demo.js"></script>
 <script src="../app/encode.js"></script>
+<script src="../app/formats.js"></script>
+<script src="../app/dsp.js"></script>
 <script>
 (async () => {
   const res = {};
@@ -47,6 +49,54 @@
     const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await wav.arrayBuffer());
     ok("decodeRate", buf.sampleRate);
     ok("decodeSeconds", +buf.duration.toFixed(3));
+    // sound engine in a background worker: a tone at -8 dB brought to -14 LUFS, with a fade in
+    const host = await TBDsp.open();
+    ok("soundWorker", host.worker);
+    const meter = host.meter(sr, 2);
+    await meter.push([L.slice(), R.slice()]);
+    const lufs = (await meter.result()).lufs;
+    const eng = host.engine({ sr, nch: 2, total: n, limit: true });
+    await eng.begin({ n, gain: TBDsp.dbToGain(TBDsp.matchDb(lufs)), fi: 4800 });
+    const done = [];
+    for (let o = 0; o < n; o += 30000) done.push((await eng.push([L.slice(o, o + 30000), R.slice(o, o + 30000)]))[0]);
+    done.push((await eng.finish())[0]);
+    ok("soundSamples", done.reduce((a, x) => a + x.length, 0) - n);
+    const after = host.meter(sr, 1);
+    for (const x of done) await after.push([x.slice()]);
+    ok("matchedLufs", +((await after.result()).lufs + 3.01).toFixed(1)); // one of two equal channels
+    // effects in the worker give the same audio as in the page
+    const chain = { speed: 1.25, pitch: 2, bass: 6 }, len = TBDsp.outSamples(n, chain), both = [];
+    for (const h of [host, TBDsp.pageHost()]) {
+      const e = h.engine({ sr, nch: 2, total: len }), got = [];
+      await e.begin({ n: len, chain, inN: n, inFrom: 0 });
+      for (let o = 0; o < n; o += 30000) got.push(...(await e.push([L.slice(o, o + 30000), R.slice(o, o + 30000)]))[0]);
+      both.push(got);
+    }
+    ok("effectsLength", both[0].length - Math.round(n / 1.25));
+    ok("effectsDifference", both[0].reduce((m, v, i) => Math.max(m, Math.abs(v - both[1][i])), 0));
+    host.terminate();
+    // FLAC must decode to exactly the same audio as a WAV of it
+    const noise = [1, 2].map((k) => Float32Array.from({ length: 50001 }, (_, i) => 0.7 * Math.sin(i / (9 * k)) + 0.2 * Math.sin(i * i / 9e5)));
+    const seg = () => ({ sampleRate: sr, length: 50001, channels: noise.map((x) => x.slice()) });
+    const dec = async (b) => new OfflineAudioContext(2, 1, sr).decodeAudioData(await b.arrayBuffer());
+    const fw = await TBFormats.flacWorker();
+    ok("flacWorker", !!fw);
+    const fa = await dec(await fw.encode(seg(), { title: "t", track: 1, total: 2 })), wa = await dec(TBEncode.wav(seg()));
+    fw.terminate();
+    let wrong = Math.abs(fa.length - 50001);
+    for (let c = 0; c < 2; c++) { const x = fa.getChannelData(c), y = wa.getChannelData(c); for (let i = 0; i < x.length; i++) if (Math.abs(x[i] - y[i]) > 1e-6) wrong++; }
+    ok("flacWrongSamples", wrong);
+    // M4A must keep its length and line up with the original, from a rate the encoder can't take too
+    ok("m4a", await TBFormats.m4aSupported());
+    if (res.m4a) {
+      const ma = (await dec(await TBFormats.m4a(seg(), 192, { title: "t" })));
+      ok("m4aLengthOff", ma.length - 50001);
+      let e = 0, p = 0;
+      const x = ma.getChannelData(0);
+      for (let i = 0; i < 48000; i++) { e += (x[i] - noise[0][i]) ** 2; p += noise[0][i] ** 2; }
+      ok("m4aErrorDb", +(10 * Math.log10(e / p)).toFixed(1));
+      ok("m4aFrom32k", (await dec(await TBFormats.m4a({ sampleRate: 32000, length: 32000, channels: [L.slice(0, 32000)] }, 128, {}))).length);
+    }
     // song detection on the demo compilation
     const d = TBDemo.generate({ sampleRate: 16000 });
     const prep = await TBSplit.prepare(d);

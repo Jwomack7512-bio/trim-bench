@@ -1,8 +1,8 @@
-/* Trim Bench 2.2 — app shell: editor, song list, playback, YouTube, export. */
+/* Trim Bench 2.4 — app shell: editor, song list, sound settings, playback, YouTube, export. */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const TS = window.TBSplit, TD = window.TBDemo, TE = window.TBEncode;
+  const TS = window.TBSplit, TD = window.TBDemo, TE = window.TBEncode, D = window.TBDsp, TF = window.TBFormats;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const MIN_SONG = 0.5, MIN_SPAN = 0.1, LANE = 22, RULER = 22, HEAR = 6;
@@ -98,10 +98,18 @@
   }
 
   /* ================================================================= state */
+  // Sound settings for the whole recording: match = make every song equally loud, xf = crossfade in seconds,
+  // cut.fx = sound of the result in "Cut out", noise = { a, b } stretch marked as nothing but noise.
+  // Each song and section can carry its own fx too, holding only what's been changed:
+  //   gain (dB), fi, fo: fade in and out (seconds; a missing fade follows Edges in the Export panel)
+  //   bass, mid, high (dB), speed (1 = as recorded), pitch (semitones)
+  //   nr: noise cleanup (0-100), hum (50 or 60 Hz), sil: shorten silences longer than this (seconds)
+  function noSound() { return { match: false, xf: 0, cut: {}, noise: null }; }
   const S = {
     buf: null, chans: [], prep: null, feat: null, src: null,
     mode: "split", trimMode: "keep", sections: [{ a: 0, b: 0 }], secIdx: 0,
     songs: [], active: null, nextId: 1,
+    sound: noSound(), loud: new Map(), noises: new Map(),
     view: { t0: 0, t1: 1 }, playhead: 0, hoverT: null,
     dirty: false, exporting: false,
     projectId: null, projectCreated: 0, projectExported: 0, projectAudio: null, pendingRestore: null,
@@ -126,7 +134,7 @@
 
   /* ------------------------------------------------------------ undo/redo */
   const hist = { undo: [], redo: [] };
-  const snapshot = () => JSON.stringify({ songs: S.songs, sections: S.sections, secIdx: S.secIdx, active: S.active, trimMode: S.trimMode });
+  const snapshot = () => JSON.stringify({ songs: S.songs, sections: S.sections, secIdx: S.secIdx, active: S.active, trimMode: S.trimMode, sound: S.sound });
   function record(before) {
     hist.undo.push(before || snapshot());
     if (hist.undo.length > 300) hist.undo.shift();
@@ -137,6 +145,7 @@
   function restore(json) {
     const o = JSON.parse(json);
     S.songs = o.songs; S.sections = o.sections; S.secIdx = o.secIdx || 0; S.active = o.active; S.trimMode = o.trimMode;
+    S.sound = Object.assign(noSound(), o.sound);
     for (const s of S.songs) S.nextId = Math.max(S.nextId, s.id + 1);
     changed();
   }
@@ -188,7 +197,11 @@
   /* ================================================================= audio */
   let actx = null;
   function audioCtx() {
-    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    // Run at the recording's own rate. The browser then converts the finished sound to the device's rate in one go,
+    // so pieces played back to back (feedLong, runSpec) join without a tick.
+    const rate = S.buf ? S.buf.sampleRate : DECODE_RATE;
+    if (actx && actx.sampleRate !== rate && !P.plan) { actx.close(); actx = null; }
+    if (!actx) { try { actx = new AudioContext({ sampleRate: rate }); } catch (e) { actx = new AudioContext(); } }
     if (actx.state === "suspended") actx.resume();
     return actx;
   }
@@ -292,6 +305,7 @@
     S.chans = [];
     if (!S.long) for (let c = 0; c < buf.numberOfChannels; c++) S.chans.push(buf.getChannelData(c));
     S.songs = []; S.active = null; S.playhead = 0; S.dirty = false;
+    S.sound = noSound(); S.loud = new Map(); S.noises = new Map();
     hist.undo.length = 0; hist.redo.length = 0; updUndo();
     busyText(S.long ? `Reading all ${fmtShort(buf.duration)} of the recording` : "Reading the waveform", src.title || "");
     busyProgress(0);
@@ -396,6 +410,7 @@
     S.secIdx = st.secIdx || 0;
     S.active = st.active != null ? st.active : null;
     S.trimMode = st.trimMode || "keep";
+    S.sound = Object.assign(noSound(), st.sound);
     for (const s of S.songs) S.nextId = Math.max(S.nextId, s.id + 1);
     const t = rec.tags || {};
     $("tagArtist").value = t.artist || ""; $("tagAlbum").value = t.album || ""; $("tagYear").value = t.year || "";
@@ -680,13 +695,14 @@
     staticDirty = true;
     requestDraw();
     scheduleSave();
+    measureSoon();
   }
 
   function outLength() {
     if (!S.buf) return 0;
     if (S.mode === "split") return exportSongs().reduce((a, s) => a + songLen(s), 0);
-    const len = S.sections.reduce((a, x) => a + (x.b - x.a), 0);
-    return S.trimMode === "keep" ? len : dur() - len;
+    // crossfaded parts overlap, which makes the result shorter
+    return D.layout(resultParts().map((p) => Math.round(outLen(p.ranges, p.fx) * 1e6)), S.sound.xf * 1e6).total / 1e6;
   }
 
   function syncReadouts() {
@@ -696,6 +712,7 @@
     updateLcd();
     // trim panel
     renderSections();
+    renderSound();
     $("trimKeep").classList.toggle("on", S.trimMode === "keep");
     $("trimDel").classList.toggle("on", S.trimMode === "delete");
     const many = S.sections.length > 1;
@@ -730,7 +747,7 @@
     if (S.exporting) return;
     const has = !!S.buf;
     const n = S.mode === "split" ? exportSongs().length : 1, k = checkedSongs().length;
-    const fmtV = $("optFormat").value, isMp3 = fmtV !== "wav";
+    const fmtV = $("optFormat").value, isMp3 = fmtV.startsWith("mp3");
     const combo = S.trimMode === "keep" && S.sections.length > 1;
     $("exportLabel").textContent = S.mode === "split"
       ? (k && k < S.songs.length ? `Export ${k} checked` : n === 0 ? "Export songs" : n === 1 ? "Export 1 song" : `Export all ${n}`)
@@ -761,7 +778,7 @@
       $("destChange").hidden = !localDir.supported;
     }
     $("destPath").title = full || $("destPath").textContent;
-    if (isMp3 && !window.lamejs) note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose WAV, or reinstall Trim Bench.", "warn");
+    if (isMp3 && !window.lamejs) note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose another format, or reinstall Trim Bench.", "warn");
   }
   // C:\Users\name\Music\Trim Bench\X  ->  Music\Trim Bench\X (easier to read in a narrow panel)
   function shortPath(p) { return String(p || "").replace(/^[a-z]:\\users\\[^\\]+\\/i, ""); }
@@ -813,14 +830,54 @@
     while (sk.length && sk[sk.length - 1].b >= s.end - 0.01) { s.end = sk[sk.length - 1].a; sk.pop(); }
     if (sk.length) s.skips = sk; else delete s.skips;
   }
-  function songRanges(s) {
+  // what's left of a-b without these cuts (in time order)
+  function without(a, b, cuts) {
     const out = [];
-    let a = s.start;
-    for (const k of s.skips || []) { if (k.a > a) out.push({ a, b: k.a }); a = Math.max(a, k.b); }
-    if (s.end > a) out.push({ a, b: s.end });
+    for (const k of cuts) { if (k.a > a) out.push({ a, b: k.a }); a = Math.max(a, k.b); }
+    if (b > a) out.push({ a, b });
     return out;
   }
-  const songLen = (s) => songRanges(s).reduce((acc, r) => acc + (r.b - r.a), 0);
+  // "Shorten silences": the parts of a-b to leave out, so no silence stays longer than about half of `min` seconds.
+  const silLeft = (min) => clamp(min / 2, 0.3, 1);
+  let silMemo = { prep: null, map: null, runs: null };
+  // Every quiet stretch of the recording. With noise running underneath, that's where nothing but the noise is left.
+  function quietRuns(prep) {
+    const L = TS.loudness(prep), floor = D.noiseFloor(prep.env, prep.envHop), thr = floor == null ? 0 : floor + 4;
+    if (floor == null || thr <= L.silThr) return L.runs;
+    const out = [], { sm, hopT } = L;
+    for (let i = 0, from = -1; i <= sm.length; i++) {
+      const quiet = i < sm.length && sm[i] < thr;
+      if (quiet && from < 0) from = i;
+      else if (!quiet && from >= 0) { if ((i - from) * hopT >= 0.2) out.push({ start: from * hopT, end: Math.min(prep.duration, i * hopT) }); from = -1; }
+    }
+    return out;
+  }
+  function silencesIn(a, b, min) {
+    if (!min || !S.prep) return [];
+    if (silMemo.prep !== S.prep || silMemo.map.size > 2000) silMemo = { prep: S.prep, map: new Map(), runs: silMemo.prep === S.prep ? silMemo.runs : quietRuns(S.prep) };
+    const key = a + "," + b + "," + min, had = silMemo.map.get(key);
+    if (had) return had;
+    const out = [], left = silLeft(min);
+    for (const r of silMemo.runs) {
+      if (r.end <= a) continue;
+      if (r.start >= b) break;
+      const p = Math.max(a, r.start), q = Math.min(b, r.end), first = p <= a, last = q >= b;
+      if (q - p <= min || (first && last)) continue;
+      const x = first ? a : p + (last ? left : left / 2), y = last ? b : q - (first ? left : left / 2);
+      if (y - x > 0.05) out.push({ a: x, b: y });
+    }
+    silMemo.map.set(key, out);
+    return out;
+  }
+  const silOf = (x) => (x.fx && x.fx.sil) || 0;
+  // a song's stretches: songParts leaves out what Join left out, songRanges leaves out shortened silences too
+  const songParts = (s) => without(s.start, s.end, s.skips || []);
+  const songSilences = (s) => (silOf(s) ? songParts(s).flatMap((r) => silencesIn(r.a, r.b, silOf(s))) : []);
+  const songRanges = (s) => (silOf(s) ? songParts(s).flatMap((r) => without(r.a, r.b, silencesIn(r.a, r.b, silOf(s)))) : songParts(s));
+  const secRanges = (q) => without(q.a, q.b, silencesIn(q.a, q.b, silOf(q)));
+  const rawLen = (rs) => rs.reduce((acc, r) => acc + (r.b - r.a), 0);
+  const outLen = (rs, fx) => rawLen(rs) / ((fx && fx.speed) || 1); // as it will play and be saved
+  const songLen = (s) => outLen(songRanges(s), s.fx);
   // the first / last `sec` seconds of a list of ranges
   function headOf(ranges, sec) {
     const out = [];
@@ -861,7 +918,7 @@
   function normSections(keep) {
     const d = dur();
     fixOrder();
-    let xs = S.sections.map((x) => ({ a: clamp(Math.min(x.a, x.b), 0, d), b: clamp(Math.max(x.a, x.b), 0, d), n: x.n })).sort((p, q) => p.a - q.a);
+    let xs = S.sections.map((x) => ({ a: clamp(Math.min(x.a, x.b), 0, d), b: clamp(Math.max(x.a, x.b), 0, d), n: x.n, ...(x.fx ? { fx: x.fx } : {}) })).sort((p, q) => p.a - q.a);
     const out = [];
     for (const x of xs) {
       const l = out[out.length - 1];
@@ -955,6 +1012,8 @@
       record();
       const b = newSong(t, s.end);
       if (s.skips) { b.skips = s.skips.map((k) => ({ ...k })); }
+      // both halves keep the volume; the fade in stays with the first, the fade out with the second
+      if (s.fx) { const { fi, fo, ...rest } = s.fx; setFxOf(s, { ...rest, fi }); setFxOf(b, { ...rest, fo }); }
       s.end = t;
       normSkips(s);
       normSkips(b);
@@ -991,6 +1050,7 @@
     record();
     const skips = span.flatMap((x) => x.skips || []);
     s.end = span[span.length - 1].end;
+    setFxOf(s, { ...s.fx, fo: (list[list.length - 1].fx || {}).fo }); // sounds like the first one, ends like the last
     if (skips.length) s.skips = skips; else delete s.skips;
     normSkips(s);
     S.songs.splice(i0 + 1, span.length - 1);
@@ -1011,6 +1071,7 @@
     const skips = list.flatMap((x) => x.skips || []);
     for (let k = 1; k < list.length; k++) if (list[k].start - list[k - 1].end > 0.01) skips.push({ a: list[k - 1].end, b: list[k].start });
     s.end = span[span.length - 1].end;
+    setFxOf(s, { ...s.fx, fo: (list[list.length - 1].fx || {}).fo }); // sounds like the first one, ends like the last
     if (skips.length) s.skips = skips; else delete s.skips;
     normSkips(s);
     S.songs.splice(i0 + 1, span.length - 1);
@@ -1065,7 +1126,7 @@
       tr.dataset.i = i;
       if (many && i === S.secIdx) tr.classList.add("active");
       tr.innerHTML = `<td class="c-grip">${ord ? '<span class="grip" title="Drag up or down to change the order">⠿</span>' : ""}</td>` +
-        `<td class="c-n">${k + 1}</td><td><input class="tm" data-edge="a" spellcheck="false"></td>` +
+        `<td class="c-n">${k + 1}${S.trimMode === "keep" ? fxMark(q) : ""}</td><td><input class="tm" data-edge="a" spellcheck="false"></td>` +
         `<td><input class="tm" data-edge="b" spellcheck="false"></td><td class="c-len"></td>` +
         `<td class="c-act">` +
         (ord ? `<button class="mini" data-act="up" title="Play earlier (Alt+Up)" ${k ? "" : "disabled"}><svg><use href="#i-up"/></svg></button>` +
@@ -1074,7 +1135,9 @@
         `<button class="mini" data-act="del" title="Remove this section (Delete)" ${many ? "" : "disabled"}><svg><use href="#i-x"/></svg></button></td>`;
       tr.querySelector('[data-edge="a"]').value = fmt(q.a);
       tr.querySelector('[data-edge="b"]').value = fmt(q.b);
-      tr.querySelector(".c-len").textContent = fmt(q.b - q.a, 1);
+      const len = S.trimMode === "keep" ? outLen(secRanges(q), q.fx) : q.b - q.a;
+      tr.querySelector(".c-len").textContent = fmt(len, 1);
+      tr.querySelector(".c-len").title = lenNote(q.b - q.a, len);
       tb.appendChild(tr);
     });
   }
@@ -1094,7 +1157,7 @@
       tr.innerHTML =
         `<td class="c-inc"><input type="checkbox" ${s.on ? "checked" : ""} title="Check songs to merge, join, remove or export just those"></td>` +
         `<td class="c-n"><span class="sw" style="background:${color}"></span>${pad2(i + 1)}</td>` +
-        `<td class="c-title"><input class="tx" spellcheck="false"></td>` +
+        `<td class="c-title${hasFx(s) ? " fx" : ""}"><input class="tx" spellcheck="false">${fxMark(s)}</td>` +
         `<td class="c-t"><input class="tm st" spellcheck="false"></td>` +
         `<td class="c-t"><input class="tm en" spellcheck="false"></td>` +
         `<td class="c-len"></td>` +
@@ -1114,10 +1177,12 @@
       rowById.set(s.id, tr);
     });
   }
+  // says so when speed or shortened silences changed how long something is
+  const lenNote = (before, after, more) => (Math.abs(before - after) > 0.05 ? (more ? ". " : "") + `${fmt(before, 1)} in the recording, ${fmt(after, 1)} with the changes in the Sound tab` : "");
   function setLenCell(tr, s) {
     const c = tr.querySelector(".c-len"), parts = s.skips ? s.skips.length + 1 : 1;
     c.textContent = fmtShort(songLen(s)) + (parts > 1 ? ` · ${parts} parts` : "");
-    c.title = parts > 1 ? `${fmtShort(songLen(s))} long, made of ${parts} parts` : "";
+    c.title = (parts > 1 ? `${fmtShort(songLen(s))} long, made of ${parts} parts` : "") + lenNote(s.end - s.start - rawLen(s.skips || []), songLen(s), parts > 1);
   }
   function renderTableActive() {
     for (const [id, tr] of rowById) tr.classList.toggle("active", id === S.active);
@@ -1149,8 +1214,8 @@
       if (btn.dataset.act === "del") { removeSongs([s]); return; }
       selectSong(s.id);
       if (btn.dataset.act === "play") playSong(s);
-      else if (btn.dataset.act === "in") playRanges(headOf(songRanges(s), HEAR));
-      else if (btn.dataset.act === "out") playRanges(tailOf(songRanges(s), HEAR));
+      else if (btn.dataset.act === "in") playJob(() => songJob(s), { head: HEAR });
+      else if (btn.dataset.act === "out") playJob(() => songJob(s), { tail: HEAR });
       else if (btn.dataset.act === "export") runExport({ only: s.id });
       return;
     }
@@ -1195,12 +1260,589 @@
     }
   });
 
+  /* =============================================================== sound */
+  const hasFx = (x) => !!(x && x.fx);
+  // keep only the settings that do something, so an untouched song has no fx at all
+  function setFxOf(x, fx) {
+    const o = {};
+    for (const k of ["gain", "bass", "mid", "high", "pitch", "nr", "hum", "sil"]) if (fx[k]) o[k] = fx[k];
+    if (fx.speed && fx.speed !== 1) o.speed = fx.speed;
+    if (fx.fi != null) o.fi = fx.fi;
+    if (fx.fo != null) o.fo = fx.fo;
+    if (Object.keys(o).length) x.fx = o; else delete x.fx;
+  }
+
+  // Everything that plays with sound settings or gets saved is described as a job:
+  //   parts  in play order: { ranges, fx, loud }. loud = the audio to measure for "Match volume" (null: leave it alone)
+  //   xf     crossfade between parts, in seconds; edge: fade for the outer ends that have no fade of their own
+  //   raw    parts simply follow each other as in the recording (playing from the playhead)
+  const audioSrc = () => ({ chans: S.chans, long: S.long, sr: S.buf.sampleRate, nch: S.buf.numberOfChannels, loud: S.loud, noises: S.noises, prep: S.prep });
+  const edgeFade = () => parseFloat($("optFade").value) || 0;
+  function makeJob(parts, o = {}) {
+    return { src: audioSrc(), match: S.sound.match, mark: S.sound.noise, xf: 0, edge: edgeFade(), ...o,
+      parts: parts.map((p) => ({ ranges: p.ranges, fx: { ...p.fx }, loud: p.loud === undefined ? p.ranges : p.loud })) };
+  }
+  const songJob = (s) => makeJob([{ ranges: songRanges(s), fx: s.fx }]);
+  function sectionJob(q) {
+    const cut = S.trimMode === "delete"; // a part that's cut out has no sound settings
+    return makeJob([{ ranges: cut ? [{ a: q.a, b: q.b }] : secRanges(q), fx: cut ? null : q.fx, loud: cut ? null : undefined }], { edge: 0 });
+  }
+  // The parts of the result in Trim & combine, in play order. loud: what to measure when that isn't the part itself
+  function resultParts() {
+    if (S.trimMode === "keep") return byPlay().map(({ q }) => ({ a: q.a, b: q.b, ranges: secRanges(q), fx: q.fx }));
+    const cf = S.sound.cut.fx || {}, ps = resultRanges().map((r) => ({ a: r.a, b: r.b, ranges: without(r.a, r.b, silencesIn(r.a, r.b, cf.sil)) }));
+    const loud = ps.flatMap((p) => p.ranges);
+    // one sound for the whole result: it fades in at its start and out at its end
+    return ps.map((p, k) => ({ ...p, loud, fx: { ...cf, fi: k ? null : cf.fi, fo: k < ps.length - 1 ? null : cf.fo } }));
+  }
+  const resultJob = () => makeJob(resultParts(), { xf: S.sound.xf });
+  // the recording as it is, with each song's (or marked part's) sound applied where it plays
+  function throughJob() {
+    const own = S.mode === "split" ? S.songs.map((s) => ({ a: s.start, b: s.end, fx: s.fx, loud: songRanges(s) }))
+      : S.trimMode === "keep" ? S.sections.map((q) => ({ a: q.a, b: q.b, fx: q.fx, loud: secRanges(q) }))
+        : resultParts().map((p) => ({ ...p, fx: { ...p.fx, fi: null, fo: null } }));
+    const parts = [];
+    let t = 0;
+    const gap = (b) => { if (b - t > 1e-6) parts.push({ ranges: [{ a: t, b }], fx: null, loud: null }); };
+    for (const x of own) { const a = Math.max(t, x.a); if (x.b <= a) continue; gap(a); parts.push({ ranges: [{ a, b: x.b }], fx: x.fx, loud: x.loud }); t = x.b; }
+    gap(dur());
+    return makeJob(parts, { raw: true, edge: 0 });
+  }
+  // nothing to change: plays and saves straight from the recording
+  const plainJob = (j) => !j.xf && j.parts.every((p) => !(j.match && p.loud) && !p.fx.gain && p.fx.fi == null && p.fx.fo == null && !effects(p.fx));
+  // the settings that need the effects in the sound engine, or null
+  const EFFECTS = ["nr", "hum", "speed", "pitch", "bass", "mid", "high"];
+  function effects(fx) {
+    const o = {};
+    for (const k of EFFECTS) if (fx && fx[k] && !(k === "speed" && fx[k] === 1)) o[k] = fx[k];
+    return Object.keys(o).length ? o : null;
+  }
+  // What to measure for "Match volume" and what to learn the noise from: the song (or section) and its effects.
+  // Speed doesn't change how loud something is.
+  function hearing(ranges, fx, mark = S.sound.noise) {
+    const { speed, ...o } = effects(fx) || {}, last = ranges[ranges.length - 1];
+    const learn = o.nr ? { mark, a: ranges.length ? ranges[0].a : 0, b: last ? last.b : 0 } : null;
+    return { ranges, fx: o, learn, key: loudKey(ranges) + EFFECTS.map((k) => "|" + (o[k] || "")).join("") + (learn ? noiseKey(learn) : "") };
+  }
+
+  // Work a job out in samples, ready for the sound engine (dsp.js).
+  function makeSpec(job) {
+    const { sr } = job.src, plain = plainJob(job);
+    const parts = job.parts.map((p) => {
+      const segs = p.ranges.map((r) => ({ a: Math.round(r.a * sr), b: Math.round(r.b * sr) })).filter((r) => r.b > r.a);
+      const inN = segs.reduce((a, r) => a + r.b - r.a, 0), chain = effects(p.fx), hear = hearing(p.loud || p.ranges, p.fx, job.mark);
+      return { segs, inN, n: D.outSamples(inN, chain), chain, speed: (chain && chain.speed) || 1, fx: p.fx, loud: job.match && p.loud ? hear : null, learn: hear.learn };
+    }).filter((p) => p.inN);
+    const lay = D.layout(parts.map((p) => p.n), job.xf * sr), last = parts.length - 1, total = lay.total;
+    parts.forEach((p, k) => {
+      p.at = lay.at[k]; p.xin = lay.x[k]; p.xout = k < last ? lay.x[k + 1] : 0;
+      p.fi = Math.min(p.n, Math.round((p.fx.fi || 0) * sr)); p.fo = Math.min(p.n, Math.round((p.fx.fo || 0) * sr));
+      if (p.fi + p.fo > p.n) { p.fi = Math.floor(p.fi * p.n / (p.fi + p.fo)); p.fo = p.n - p.fi; }
+      // every join gets a short click-free taper
+      p.marks = [];
+      p.pre = []; // with effects, joins inside a part are tapered before them
+      if (job.raw) return;
+      if (k && !p.xin) p.marks.push({ at: 0, r: true });
+      let o = 0;
+      p.segs.forEach((r, i) => { o += r.b - r.a; if (i < p.segs.length - 1) { if (p.chain) p.pre.push(o); else p.marks.push({ at: o, l: true, r: true }); } });
+      if (k < last && !p.xout) p.marks.push({ at: p.n, l: true });
+    });
+    const F = job.edge > 0 && total > 8 ? Math.max(2, Math.min(Math.round(job.edge * sr), Math.floor(total / 3))) : 0;
+    return {
+      src: job.src, parts, total, plain,
+      fi: parts.length && parts[0].fx.fi == null ? F : 0, fo: parts.length && parts[last].fx.fo == null ? F : 0,
+      limit: !plain && (job.match || parts.some((p) => p.fx.gain > 0 || p.xin > 0 || p.chain)),
+    };
+  }
+
+  // the sound engine runs in a background worker, shared by preview, export and measuring
+  let dspOpen = null;
+  function dsp() {
+    if (!dspOpen) dspOpen = D.open();
+    return dspOpen;
+  }
+  const dspFailed = () => { dspOpen = null; }; // start a new one next time
+
+  async function readPart(src, p, o, len) {
+    const out = Array.from({ length: src.nch }, () => new Float32Array(len));
+    let base = 0;
+    for (const r of p.segs) {
+      const n = r.b - r.a, s = Math.max(0, o - base), e = Math.min(n, o + len - base);
+      if (e > s) {
+        // long recordings: decode just this stretch
+        const dec = src.long ? (await src.long.read((r.a + s) / src.sr, (r.a + e) / src.sr)).channels : null;
+        out.forEach((x, c) => x.set(dec ? dec[Math.min(c, dec.length - 1)].subarray(0, e - s) : src.chans[c].subarray(r.a + s, r.a + e), base + s - o));
+      }
+      base += n;
+    }
+    return out;
+  }
+  // Runs a spec through the engine and yields the finished sound piece by piece.
+  async function* renderSpec(spec, host, { from = 0, to = spec.total, chunk, alive = () => true } = {}) {
+    const { src } = spec, eng = host.engine({ sr: src.sr, nch: src.nch, total: spec.total, from, fi: spec.fi, fo: spec.fo, limit: spec.limit });
+    let pos = from;
+    const cut = (out) => { const n = Math.min(out[0].length, to - pos); pos += n; return n === out[0].length ? out : out.map((x) => x.subarray(0, n)); };
+    try {
+      for (const p of spec.parts) {
+        if (p.at + p.n <= from) continue;
+        if (pos >= to) return;
+        const db = (p.loud ? D.matchDb((await loudness(p.loud, src)).lufs) : 0) + (p.fx.gain || 0);
+        const chain = p.chain && { ...p.chain, noise: p.learn ? (await learnNoise(p.learn, src)).power : null };
+        if (!alive()) return;
+        const off = Math.max(0, from - p.at);
+        let o = chain ? D.chainFrom(chain, src.sr, off) : off;
+        await eng.begin({ n: p.n, off, gain: db ? D.dbToGain(db) : 1, fi: p.fi, fo: p.fo, marks: p.marks, xin: p.xin, xout: p.xout, ...(chain ? { chain, inN: p.inN, inFrom: o, pre: p.pre } : {}) });
+        while (o < p.inN && pos < to) {
+          const len = Math.min(chunk || p.inN, p.inN - o), ch = await readPart(src, p, o, len);
+          if (!alive()) return;
+          const out = cut(await eng.push(ch));
+          if (!alive()) return;
+          if (out[0].length) yield out;
+          o += len;
+        }
+      }
+      if (pos < to) { const out = cut(await eng.finish()); if (out[0].length) yield out; }
+    } finally { eng.close(); }
+  }
+  // the whole job as one piece of audio, for saving. host: the sound engine to use, onProgress(0..1)
+  async function renderJob(job, alive, host, onProgress) {
+    const spec = makeSpec(job), { sr, nch, long } = spec.src;
+    const channels = Array.from({ length: nch }, () => new Float32Array(spec.total));
+    let o = 0;
+    try {
+      for await (const out of renderSpec(spec, spec.plain ? D.pageHost() : host || await dsp(), { alive, chunk: (spec.plain && long ? 600 : long ? 30 : 10) * sr })) {
+        out.forEach((x, c) => channels[c].set(x, o));
+        o += out[0].length;
+        if (onProgress) onProgress(o / spec.total);
+      }
+    } catch (e) { if (!spec.plain && !host) dspFailed(); throw e; }
+    if (alive && !alive()) throw new Error("cancelled");
+    return { sampleRate: sr, length: spec.total, channels };
+  }
+
+  /* ---------------------------------------------------------- the Sound tab */
+  let soundOpen = false;
+  function showSound(on) {
+    soundOpen = on;
+    $("app").classList.toggle("tab-sound", on);
+    renderSound();
+  }
+  // What the settings change: the checked songs, or else the selected one. In Trim & combine, the selected section,
+  // or the whole result when parts are being cut out.
+  function soundTargets() {
+    if (!S.buf) return [];
+    if (S.mode === "split") { const c = checkedSongs(), a = activeSong(); return c.length ? c : a ? [a] : []; }
+    return S.trimMode === "keep" ? [curSec()] : [S.sound.cut];
+  }
+  const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1).replace(/\.0$/, "");
+  const speedText = (v) => +v.toFixed(2) + "×";
+  const secText = (v) => (v ? `${+v.toFixed(1)} s` : "none");
+  const louderText = (db) => { const n = Math.round(Math.abs(db)); return n ? `${n} dB ${db > 0 ? "louder" : "quieter"}` : "about as loud as before"; };
+  function fxText(x) {
+    const f = x.fx || {}, out = [];
+    if (f.gain) out.push(`volume ${signed(f.gain)} dB`);
+    for (const [k, n] of [["bass", "bass"], ["mid", "middle"], ["high", "treble"]]) if (f[k]) out.push(`${n} ${signed(f[k])} dB`);
+    if (f.speed) out.push(`speed ${speedText(f.speed)}`);
+    if (f.pitch) out.push(`pitch ${signed(f.pitch)}`);
+    if (f.nr) out.push(`noise cleanup ${f.nr} %`);
+    if (f.hum) out.push(`${f.hum} Hz hum removed`);
+    if (f.sil) out.push("silences shortened");
+    if (f.fi != null) out.push(f.fi ? "fade in " + secText(f.fi) : "no fade in");
+    if (f.fo != null) out.push(f.fo ? "fade out " + secText(f.fo) : "no fade out");
+    return out.join(", ");
+  }
+  const fxMark = (x) => (hasFx(x) ? `<span class="fxm" title="Sound: ${fxText(x)}"><svg><use href="#i-sound"/></svg></span>` : "");
+  const FADES = [0, 0.5, 1, 2, 3, 5, 8, 10, 15, 20];
+  for (const id of ["sndIn", "sndOut"]) $(id).innerHTML = '<option value="">Default</option>' + FADES.map((v) => `<option value="${v}">${v ? v + " s" : "None"}</option>`).join("") + '<option value="mix" hidden>Mixed</option>';
+  $("sndXf").innerHTML = '<option value="0">None</option>' + Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}">${i + 1} s</option>`).join("");
+
+  // the sliders: setting, value when it's off, and how the value reads
+  const dB = (v) => signed(v) + " dB";
+  const SLIDERS = {
+    sndGain: ["gain", 0, dB], sndBass: ["bass", 0, dB], sndMid: ["mid", 0, dB], sndHigh: ["high", 0, dB],
+    sndSpeed: ["speed", 1, speedText], sndPitch: ["pitch", 0, (v) => signed(v)], sndNr: ["nr", 0, (v) => (v ? v + " %" : "Off")],
+  };
+  const TONES = [["As recorded", 0, 0, 0], ["More bass", 6, 0, 0], ["Brighter", 0, 0, 5], ["Clearer voice", -5, 4, 2], ["Softer highs", 0, 0, -6], ["Fuller", 4, -2, 3]];
+  $("sndTone").innerHTML = TONES.map((p, i) => `<option value="${i}">${p[0]}</option>`).join("") + '<option value="own" hidden>Your own</option>';
+  // the pages of the Sound tab, and which settings each one holds
+  const PAGES = { vol: ["gain", "fi", "fo"], tone: ["bass", "mid", "high"], speed: ["speed", "pitch"], clean: ["nr", "hum", "sil"] };
+  let sndPage = "vol";
+  function showPage(p) {
+    sndPage = p;
+    document.querySelectorAll("[data-snd]").forEach((b) => { const on = b.dataset.snd === p; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
+    document.querySelectorAll("[data-page]").forEach((d) => { d.hidden = d.dataset.page !== p; });
+    $("soundPanel").dataset.showing = p;
+    if (p !== "clean") markNoise(false);
+    renderSound();
+    staticDirty = true;
+    requestDraw();
+  }
+  document.querySelectorAll("[data-snd]").forEach((b) => b.addEventListener("click", () => showPage(b.dataset.snd)));
+
+  function renderSound() {
+    if (!soundOpen) return;
+    const split = S.mode === "split", keep = S.trimMode === "keep", xs = soundTargets(), none = !xs.length;
+    $("ptabMain").textContent = split ? "Find songs" : "Sections";
+    const many = !split && keep && S.sections.length > 1;
+    $("sndFor").textContent = none ? "No song selected" : split ? (xs.length > 1 ? `${xs.length} checked songs` : xs[0].title)
+      : !keep ? "The whole result" : many ? `Section ${secNum(S.secIdx)} of ${S.sections.length}` : "The section";
+    $("sndFor").title = none ? "" : "These settings change " + (split ? (xs.length > 1 ? "the checked songs" : "this song") : keep ? "this section" : "the whole result");
+    $("sndNav").hidden = !many;
+    // several songs with different settings show as Mixed
+    const val = (k, d) => { const v = xs.map((x) => (x.fx && x.fx[k] != null ? x.fx[k] : d)); return v.every((q) => q === v[0]) ? v[0] : "mix"; };
+    for (const [id, [k, off, text]] of Object.entries(SLIDERS)) {
+      const v = none ? off : val(k, off), el = $(id);
+      if (v !== "mix") el.value = v;
+      el.disabled = none;
+      el.nextElementSibling.textContent = v === "mix" ? "Mixed" : text(v);
+    }
+    for (const [id, k] of [["sndHum", "hum"], ["sndSil", "sil"]]) { $(id).value = String(none ? 0 : val(k, 0)); $(id).disabled = none; }
+    const tone = ["bass", "mid", "high"].map((k) => (none ? 0 : val(k, 0))), ti = TONES.findIndex((p) => tone.every((v, i) => v === p[i + 1]));
+    $("sndTone").value = ti < 0 ? "own" : String(ti);
+    $("sndTone").disabled = none;
+    document.querySelectorAll("[data-snd]").forEach((b) => b.classList.toggle("has", xs.some((x) => x.fx && PAGES[b.dataset.snd].some((k) => x.fx[k] != null))));
+    if (sndPage === "speed") speedHint(xs, split || keep);
+    if (sndPage === "clean") cleanHints(xs, split || keep);
+    for (const [id, k] of [["sndIn", "fi"], ["sndOut", "fo"]]) {
+      const v = none ? "" : val(k, ""), el = $(id);
+      if (v !== "" && v !== "mix" && ![...el.options].some((o) => o.value === String(v))) el.add(new Option(secText(v), v));
+      el.value = String(v);
+      el.disabled = none;
+    }
+    const all = split ? S.songs.length : keep ? S.sections.length : 1;
+    $("sndAll").hidden = all < 2 || xs.length === all;
+    $("sndAll").title = `Give every ${split ? "song" : "section"} the same sound settings as this one`;
+    $("sndReset").disabled = !xs.some(hasFx);
+    // the whole recording
+    $("sndMatch").checked = S.sound.match;
+    $("sndMatch").disabled = !S.buf;
+    let hint = split ? "Makes every song equally loud." : many ? "Makes every section equally loud." : "Sets the usual loudness for music.";
+    if (S.sound.match && !none) {
+      const ms = (split || keep ? xs.map((x) => hearing(split ? songRanges(x) : secRanges(x), x.fx)) : hearings()).map(knownLoud);
+      if (ms.some((m) => !m)) hint = "Measuring…";
+      else if (ms.length === 1) { const db = D.matchDb(ms[0].lufs); hint = (split ? "This song: " : many ? "This section: " : "") + louderText(db) + "."; }
+      else { const d = ms.map((m) => D.matchDb(m.lufs)); const lo = louderText(Math.min(...d)), hi = louderText(Math.max(...d)); hint = lo === hi ? `The checked songs: ${lo}.` : `The checked songs: from ${lo} to ${hi}.`; }
+      hint = hint[0].toUpperCase() + hint.slice(1);
+    }
+    $("sndMatchHint").textContent = hint;
+    const joins = split ? 0 : resultRanges().length - 1;
+    $("sndXf").value = String(S.sound.xf);
+    $("sndXf").disabled = joins < 1;
+    $("sndXfHint").hidden = split;
+    $("sndXfHint").textContent = joins < 1 ? "Add a second section to blend them into each other." : S.sound.xf ? `Neighbouring parts overlap, so the result is ${fmtShort(outLength())} long.` : "";
+  }
+
+  const plainRanges = (x) => (S.mode === "split" ? songParts(x) : S.trimMode === "keep" ? [{ a: x.a, b: x.b }] : resultRanges());
+  const nowRanges = (x) => (S.mode === "split" ? songRanges(x) : S.trimMode === "keep" ? secRanges(x) : resultParts().flatMap((p) => p.ranges));
+  function speedHint(xs, one) {
+    const on = xs.some((x) => x.fx && (x.fx.speed || x.fx.pitch)), x = xs[0], sp = x && x.fx && x.fx.speed;
+    $("sndSpeedHint").textContent = !on ? "Speed keeps the pitch, and pitch keeps the speed."
+      : (xs.length === 1 && sp ? `${fmtShort(outLen(nowRanges(x), x.fx))} long instead of ${fmtShort(rawLen(nowRanges(x)))}. ` : "") + "Small changes sound best; big ones sound a little processed.";
+  }
+  function cleanHints(xs, one) {
+    const nr = xs.filter((x) => x.fx && x.fx.nr), el = $("sndNrHint"), mark = S.sound.noise, list = nr.map((x) => knownNoise(hearing(nowRanges(x), x.fx).learn));
+    const what = S.mode === "split" ? "song" : one ? "section" : "result", n0 = list[0], none = list.filter((n) => n && !n.power).length;
+    let t = "Turns down steady noise such as hiss or a fan. It can't take out voices or other music.", warn = false;
+    if (nr.length && list.some((n) => !n)) t = "Learning what the noise sounds like…";
+    else if (nr.length && none) {
+      warn = true;
+      t = mark ? "The marked stretch is too short to learn from. Mark a longer one." : (none < nr.length ? `${none} of these have no quiet moment to learn the noise from, so they stay as they are.` : `There's no quiet moment to learn the noise from, so nothing changes.`) + " Mark a stretch where only the noise plays.";
+    } else if (nr.length && mark) t = `Learned from the stretch you marked, ${fmt(mark.a, 1)} to ${fmt(mark.b, 1)}.`;
+    else if (nr.length > 1) t = "Learned from the quiet moments of each song.";
+    else if (nr.length) t = `Learned from ${n0.secs.toFixed(1)} s of quiet in ${n0.from === "song" ? "this " + what : "the recording"}.`;
+    el.textContent = t;
+    el.classList.toggle("warn", warn);
+    $("sndMark").textContent = marking ? "Cancel" : mark ? "Use the quiet moments instead" : "Mark the noise…";
+    $("sndMark").title = mark ? "Forget the marked stretch and learn from the quietest moments again" : "Drag across a stretch of the recording where only the noise plays";
+    const cuts = xs.filter(silOf).reduce((a, x) => { const p = plainRanges(x).flatMap((r) => silencesIn(r.a, r.b, silOf(x))); return { n: a.n + p.length, s: a.s + rawLen(p) }; }, { n: 0, s: 0 });
+    $("sndSilHint").textContent = !xs.some(silOf) ? "" : cuts.n ? `${plural(cuts.n, "silence", "silences")} shortened, ${fmt(cuts.s, 1)} less. The cuts are hatched on the waveform.` : "No silences that long here.";
+  }
+  // Marking a stretch of plain noise: the next drag across the waveform sets it.
+  let marking = false;
+  function markNoise(on) {
+    if (marking === on) return;
+    marking = on;
+    $("wave").style.cursor = on ? "crosshair" : "";
+    if (soundOpen) renderSound();
+  }
+  $("sndMark").onclick = () => {
+    if (marking) { markNoise(false); status("Marking cancelled."); return; }
+    if (!S.sound.noise) { markNoise(true); status("Drag across the waveform where only the noise plays. Half a second or more is best."); return; }
+    record();
+    S.sound.noise = null;
+    changed();
+    playAgain();
+    status("Learning the noise from the quietest moments again.");
+  };
+
+  // Changes one setting of every target. before: a snapshot from when a slider drag started
+  function setSound(fn, before) {
+    const xs = soundTargets();
+    if (!xs.length) return;
+    if (before === undefined) record();
+    for (const x of xs) { const f = { ...x.fx }; fn(f); setFxOf(x, f); }
+    changed();
+    playAgain();
+  }
+  document.querySelectorAll("[data-ptab]").forEach((b) => b.addEventListener("click", () => {
+    const on = b.dataset.ptab === "sound";
+    showSound(on);
+    const to = [...document.querySelectorAll(`[data-ptab="${b.dataset.ptab}"]`)].find((x) => x.offsetParent);
+    if (to) to.focus({ preventScroll: true });
+  }));
+  let slideBefore = null; // one undo step per drag
+  for (const [id, [k, off]] of Object.entries(SLIDERS)) {
+    const el = $(id);
+    el.addEventListener("input", () => { if (!slideBefore) slideBefore = snapshot(); setSound((f) => { f[k] = +el.value; }, slideBefore); });
+    el.addEventListener("change", () => { if (slideBefore) record(slideBefore); slideBefore = null; });
+    el.addEventListener("dblclick", () => { if (soundTargets().some((x) => x.fx && x.fx[k])) setSound((f) => { delete f[k]; }); });
+  }
+  for (const [id, k] of [["sndHum", "hum"], ["sndSil", "sil"]]) $(id).addEventListener("change", () => { const v = $(id).value; if (v !== "mix") setSound((f) => { f[k] = +v; }); });
+  $("sndTone").onchange = () => { const p = TONES[+$("sndTone").value]; if (p) setSound((f) => { [, f.bass, f.mid, f.high] = p; }); };
+  for (const [id, k] of [["sndIn", "fi"], ["sndOut", "fo"]]) $(id).addEventListener("change", () => {
+    const v = $(id).value;
+    if (v !== "mix") setSound((f) => { if (v === "") delete f[k]; else f[k] = +v; });
+  });
+  $("sndReset").onclick = () => { setSound((f) => { for (const k of Object.keys(f)) delete f[k]; }); status("Back to the original sound."); };
+  $("sndAll").onclick = () => {
+    const x = soundTargets()[0], split = S.mode === "split", list = split ? S.songs : S.sections;
+    if (!x) return;
+    record();
+    const f = { ...x.fx };
+    for (const q of list) setFxOf(q, f);
+    changed();
+    playAgain();
+    status(`All ${list.length} ${split ? "songs" : "sections"} now have the same sound settings. Ctrl+Z undoes it.`);
+  };
+  $("sndMatch").onchange = () => {
+    record();
+    S.sound.match = $("sndMatch").checked;
+    changed();
+    playAgain();
+    status(S.sound.match ? "Volume matching is on. Preview and export both use it." : "Volume matching is off.");
+  };
+  $("sndXf").onchange = () => {
+    record();
+    S.sound.xf = +$("sndXf").value;
+    changed();
+    playAgain();
+    if (S.sound.xf) status(`Neighbouring parts blend over ${S.sound.xf} s. Preview result to hear it.`);
+  };
+  const stepSection = (d) => {
+    const list = byPlay(), k = clamp(list.findIndex((o) => o.i === S.secIdx) + d, 0, list.length - 1);
+    S.secIdx = list[k].i;
+    reveal(list[k].q.a, list[k].q.b);
+    syncReadouts(); staticDirty = true; requestDraw();
+  };
+  $("sndPrev").onclick = () => stepSection(-1);
+  $("sndNext").onclick = () => stepSection(1);
+
+  /* --------------------------------------------------- loudness, measured once per song */
+  const loudKey = (rs) => rs.map((r) => Math.round(r.a * 100) + "-" + Math.round(r.b * 100)).join();
+  // Work something out once and remember it in `memo`; { value } is filled in when it's done.
+  function once(memo, key, work) {
+    let m = memo.get(key);
+    if (!m) {
+      if (memo.size > 400) memo.clear();
+      m = { value: null };
+      m.wait = work().then((v) => (m.value = v));
+      m.wait.catch((e) => { memo.delete(key); if (e.message !== "cancelled") dspFailed(); });
+      memo.set(key, m);
+    }
+    return m.wait;
+  }
+  const inSamples = (rs, sr) => rs.map((r) => ({ a: Math.round(r.a * sr), b: Math.round(r.b * sr) })).filter((r) => r.b > r.a);
+  // How loud something is with its effects (see hearing()). Resolves to { lufs }; knownLoud() has it from then on.
+  const loudness = (hear, src) => once(src.loud, hear.key, async () => {
+    const segs = inSamples(hear.ranges, src.sr), n = segs.reduce((a, r) => a + r.b - r.a, 0), pre = [];
+    segs.slice(0, -1).reduce((o, r) => { pre.push(o + r.b - r.a); return o + r.b - r.a; }, 0);
+    const chain = { ...hear.fx, noise: hear.learn ? (await learnNoise(hear.learn, src)).power : null };
+    const meter = (await dsp()).meter(src.sr, 2, Object.keys(hear.fx).length ? { chain, n, pre } : null);
+    try {
+      for (let o = 0, C = (src.long ? 30 : 10) * src.sr; o < n; o += C) {
+        if (src.loud !== S.loud) throw new Error("cancelled"); // another recording was opened
+        const ch = await readPart(src, { segs }, o, Math.min(C, n - o));
+        await meter.push([ch[0], ch[1] || ch[0].slice()]); // mono plays from both speakers
+      }
+      return await meter.result();
+    } finally { meter.close(); }
+  });
+  const knownLoud = (hear) => { const m = S.loud.get(hear.key); return m ? m.value : null; };
+  // What the noise sounds like: learned from the stretch marked for it, or else from the song's quietest moments,
+  // or else from the quietest of the whole recording. Resolves to { power, level, secs, from }; power is null when
+  // there's nothing to learn from, and then the noise is left alone.
+  const noiseKey = (l) => (l.mark ? `n${l.mark.a}-${l.mark.b}` : `q${l.a.toFixed(1)}-${l.b.toFixed(1)}`);
+  const learnNoise = (l, src) => once(src.noises, noiseKey(l), async () => {
+    const listen = async (ranges) => {
+      const ear = (await dsp()).noise(src.sr);
+      try {
+        for (const r of inSamples(ranges, src.sr)) {
+          if (src.noises !== S.noises) throw new Error("cancelled");
+          await ear.push(await readPart(src, { segs: [r] }, 0, r.b - r.a));
+        }
+        return await ear.result();
+      } finally { ear.close(); }
+    };
+    if (l.mark) { const n = await listen([l.mark]); return { power: n && n.power, from: "mark", secs: l.mark.b - l.mark.a }; }
+    const { env, envHop, duration } = src.prep;
+    for (const [from, a, b] of [["song", l.a - 1, l.b + 1], ["recording", 0, duration]]) {
+      const q = D.quietSpots(env, envHop, a, b), n = q && await listen(q.ranges);
+      if (n && n.flat > 0.5) return { power: n.power, from, secs: rawLen(q.ranges), level: q.level };
+    }
+    return { power: null };
+  });
+  const knownNoise = (l) => { const m = S.noises.get(noiseKey(l)); return m ? m.value : null; };
+  // With "Match volume" or noise cleanup on, measure every song in the background so the numbers are ready.
+  let measureTimer = 0, measuring = 0;
+  const hearings = () => (S.mode === "split" ? S.songs.map((s) => hearing(songRanges(s), s.fx)) : S.trimMode === "keep" ? S.sections.map((q) => hearing(secRanges(q), q.fx))
+    : resultParts().slice(0, 1).map((p) => hearing(p.loud, p.fx)));
+  function measureSoon() {
+    clearTimeout(measureTimer);
+    const nr = (x) => !!(x && x.fx && x.fx.nr);
+    if (!S.buf || !(S.sound.match || (S.mode === "split" ? S.songs.some(nr) : S.trimMode === "keep" ? S.sections.some(nr) : nr(S.sound.cut)))) { measuring++; return; }
+    measureTimer = setTimeout(async () => {
+      const me = ++measuring, src = audioSrc();
+      for (const hear of hearings()) {
+        if (me !== measuring) return;
+        const learn = hear.learn && !knownNoise(hear.learn), loud = S.sound.match && !knownLoud(hear);
+        if (!hear.ranges.length || !(learn || loud)) continue;
+        try { await (loud ? loudness(hear, src) : learnNoise(hear.learn, src)); } catch (e) { if (e.message !== "cancelled") status("Couldn't measure the volume: " + e.message, "warn"); return; }
+        if (me !== measuring) return;
+        renderSound();
+        staticDirty = true;
+        requestDraw();
+      }
+    }, 250);
+  }
+
   /* ============================================================ playback */
-  const P = { nodes: [], plan: null, t0: 0, total: 0, raf: 0 };
+  // plan: what plays when: { at, len } in seconds from t0, and { a, rate }: from where in the recording, how fast
+  // out: volume control of what's playing now, for smooth handovers. lag: how long the effects took to get going
+  const P = { nodes: [], plan: null, t0: 0, total: 0, raf: 0, token: 0, make: null, view: null, out: null, lag: 0.4 };
+  function newOut(ac) { const g = ac.createGain(); g.connect(ac.destination); return g; }
+  // Plays a job. make() builds it, and builds it again when a sound setting changes while it plays.
+  // view: nothing (all of it), { head: s }, { tail: s }, or { at: t } to start at a time in the recording
+  function playJob(make, view = {}, hand) {
+    if (!S.buf) return;
+    const job = make();
+    if (plainJob(job)) {
+      if (hand) view = { at: S.playhead };
+      let rs = job.parts.flatMap((p) => p.ranges);
+      if (view.head) rs = headOf(rs, view.head);
+      if (view.tail) rs = tailOf(rs, view.tail);
+      if (view.at != null) { const i = rs.findIndex((r) => view.at >= r.a - 1e-6 && view.at <= r.b); if (i < 0) return; rs = [{ a: Math.max(rs[i].a, view.at), b: rs[i].b }, ...rs.slice(i + 1)]; }
+      if (job.raw) rs = rs.length ? [{ a: rs[0].a, b: rs[rs.length - 1].b }] : rs;
+      playRanges(rs);
+    } else {
+      const spec = makeSpec(job), sr = spec.src.sr;
+      let from = 0, to = spec.total;
+      if (view.head) to = Math.min(to, Math.round(view.head * sr));
+      if (view.tail) from = Math.max(0, to - Math.round(view.tail * sr));
+      if (view.at != null) { from = outPos(spec, view.at); if (from == null) return; }
+      if (to - from < 0.01 * sr) return;
+      runSpec(spec, from, to, hand);
+    }
+    P.make = make; P.view = view;
+  }
+  // where a time in the recording lands in a spec's output, in samples
+  function outPos(spec, t) {
+    const s = Math.round(t * spec.src.sr);
+    for (const p of spec.parts) { let o = p.at; for (const r of p.segs) { if (s >= r.a && s < r.b) return Math.min(p.at + p.n - 1, Math.round(o + (s - r.a) / p.speed)); o += (r.b - r.a) / p.speed; } }
+    return null;
+  }
+  // A sound setting changed: if something is playing, carry on from the same spot with the new sound.
+  let againTimer = 0, againN = 0;
+  function playAgain() {
+    clearTimeout(againTimer);
+    const me = ++againN;
+    if (!P.plan || !P.make) return;
+    againTimer = setTimeout(async () => {
+      if (!P.plan || !P.make) return;
+      const { make, view, token } = P;
+      if (view.head || view.tail || !isFinite(P.t0)) { playJob(make, view); return; } // short listens start over
+      // measuring can take a moment: get it done while the old sound keeps playing
+      syncPlayhead();
+      const job = make(), spec = plainJob(job) ? null : makeSpec(job), fancy = !!(spec && spec.parts.some((p) => p.chain));
+      if (spec) { try { await readyAt(spec, outPos(spec, S.playhead)); } catch (e) { return; } }
+      if (me !== againN || P.token !== token || !P.plan) return;
+      syncPlayhead();
+      // the new sound takes over a moment from now, while the old one keeps playing
+      const lead = Math.max(S.long ? 0.6 : 0.2, fancy ? clamp(P.lag * 1.4 + 0.1, 0.35, 2.5) : 0);
+      const now = P.plan.find((p) => S.playhead >= p.a && S.playhead < p.a + p.len * p.rate), t = now ? S.playhead + lead * now.rate : 0;
+      const ends = now && t < now.a + now.len * now.rate;
+      playJob(make, { at: ends ? t : S.playhead }, ends ? { when: audioCtx().currentTime + lead } : null);
+    }, 90);
+  }
+  // what the part at this place needs measured before it can play
+  const partAt = (spec, from) => spec.parts.find((p) => p.at + p.n > (from || 0));
+  async function readyAt(spec, from) {
+    const p = partAt(spec, from);
+    if (p && p.learn) await learnNoise(p.learn, spec.src);
+    if (p && p.loud) await loudness(p.loud, spec.src);
+  }
+  const playThrough = (t) => playJob(throughJob, { at: Math.min(t, dur() - 0.001) });
+
+  // Plays samples [from, to) of a spec, worked out just ahead of the playhead.
+  async function runSpec(spec, from, to, hand) {
+    const ac = audioCtx(), { sr, long } = spec.src, plan = [];
+    for (const p of spec.parts) {
+      let o = p.at;
+      for (const r of p.segs) {
+        const n = (r.b - r.a) / p.speed, a = Math.max(o, from), b = Math.min(o + n, to);
+        if (b > a) plan.push({ at: (a - from) / sr, len: (b - a) / sr, a: (r.a + (a - o) * p.speed) / sr, rate: p.speed });
+        o += n;
+      }
+    }
+    if (!hand || !P.plan) { hand = null; stopPlay(); P.plan = plan; P.t0 = Infinity; P.total = (to - from) / sr; setPlayIcon(true); }
+    const token = ++P.token;
+    if (!hand) tickPlay();
+    const need = partAt(spec, from), wait = need && ((need.loud && !knownLoud(need.loud)) || (need.learn && !knownNoise(need.learn)));
+    if (wait) status(need.loud && !knownLoud(need.loud) ? "Measuring how loud it is before playing…" : "Learning what the noise sounds like…");
+    let pos = from, first = true, out1 = null;
+    try {
+      await readyAt(spec, from);
+      const t1 = performance.now();
+      for await (const out of renderSpec(spec, await dsp(), { from, to, chunk: (long ? 4 : 1) * sr, alive: () => P.token === token })) {
+        if (P.token !== token) return;
+        if (first) {
+          first = false;
+          if (need && need.chain) P.lag = (performance.now() - t1) / 1000;
+          const at = Math.max(hand ? hand.when : 0, ac.currentTime + 0.03), swap = 0.012;
+          out1 = newOut(ac);
+          if (hand) { // the old sound sinks while the new one rises
+            if (P.out) { P.out.gain.setValueAtTime(1, at); P.out.gain.linearRampToValueAtTime(0, at + swap); }
+            out1.gain.setValueAtTime(0, at); out1.gain.linearRampToValueAtTime(1, at + swap);
+            for (const n of P.nodes) { try { n.stop(at + swap); } catch (e) { /* already stopped */ } }
+            P.nodes = [];
+          }
+          P.out = out1;
+          P.plan = plan; P.t0 = at; P.total = (to - from) / sr;
+          if (wait) status("Playing");
+        }
+        let when = P.t0 + (pos - from) / sr;
+        if (when < ac.currentTime + 0.003) { const late = ac.currentTime + 0.03 - when; P.t0 += late; when += late; }
+        const ab = ac.createBuffer(out.length, out[0].length, sr);
+        out.forEach((x, i) => ab.copyToChannel(x, i));
+        const node = ac.createBufferSource();
+        node.buffer = ab;
+        node.connect(out1);
+        node.start(when);
+        P.nodes.push(node);
+        if (P.nodes.length > 16) P.nodes.splice(0, P.nodes.length - 16);
+        pos += out[0].length;
+        while (P.t0 + (pos - from) / sr - ac.currentTime > (long ? 10 : 3)) { await sleep(100); if (P.token !== token) return; }
+      }
+    } catch (e) {
+      dspFailed();
+      if (P.token === token) { status("Playback stopped: " + e.message, "warn"); stopPlay(); }
+    }
+  }
+
   function playRanges(ranges) {
     if (!S.buf) return;
     stopPlay();
     const ac = audioCtx(), t0 = ac.currentTime + (S.long ? 0.3 : 0.04);
+    P.out = newOut(ac);
     let acc = 0;
     const plan = [];
     for (const r of ranges) {
@@ -1209,16 +1851,16 @@
       if (!S.long) {
         const n = ac.createBufferSource();
         n.buffer = S.buf;
-        n.connect(ac.destination);
+        n.connect(P.out);
         n.start(t0 + acc, r.a, len);
         P.nodes.push(n);
       }
-      plan.push({ at: acc, len, a: r.a });
+      plan.push({ at: acc, len, a: r.a, rate: 1 });
       acc += len;
     }
     if (!plan.length) return;
     P.plan = plan; P.t0 = t0; P.total = acc;
-    P.token = (P.token || 0) + 1;
+    P.token++;
     if (S.long) feedLong(plan, P.token);
     setPlayIcon(true);
     tickPlay();
@@ -1241,31 +1883,37 @@
         r.channels.forEach((c, i) => ab.copyToChannel(c, i));
         const node = ac.createBufferSource();
         node.buffer = ab;
-        node.connect(ac.destination);
+        node.connect(P.out);
         node.start(Math.max(when, ac.currentTime));
         P.nodes.push(node);
         if (P.nodes.length > 8) P.nodes.splice(0, P.nodes.length - 8);
       }
     }
   }
+  // put the playhead where the sound is right now
+  function syncPlayhead() {
+    const el = Math.max(0, audioCtx().currentTime - P.t0);
+    // during a crossfade two parts play at once: follow the one coming in
+    for (const p of P.plan) if (el >= p.at && el < p.at + p.len) S.playhead = p.a + (el - p.at) * p.rate;
+  }
   function tickPlay() {
     if (!P.plan) return;
     const e = audioCtx().currentTime - P.t0;
     if (e >= P.total) {
       const last = P.plan[P.plan.length - 1];
-      S.playhead = last.a + last.len;
+      S.playhead = last.a + last.len * last.rate;
       stopPlay();
       return;
     }
-    const el = Math.max(0, e);
-    for (const p of P.plan) if (el >= p.at && el < p.at + p.len) { S.playhead = p.a + (el - p.at); break; }
+    syncPlayhead();
     follow();
     updateLcd();
     requestDraw();
     P.raf = requestAnimationFrame(tickPlay);
   }
   function stopPlay() {
-    P.token = (P.token || 0) + 1;
+    P.token++;
+    P.make = null;
     for (const n of P.nodes) { try { n.stop(); } catch (e) { /* already stopped */ } }
     P.nodes = [];
     const was = !!P.plan;
@@ -1280,12 +1928,12 @@
     if (P.plan) { stopPlay(); return; }
     let from = S.playhead;
     if (from >= dur() - 0.05) from = 0;
-    playRanges([{ a: from, b: dur() }]);
+    playThrough(from);
   }
-  function playSong(s) { selectSong(s.id); playRanges(songRanges(s)); }
+  function playSong(s) { selectSong(s.id); playJob(() => songJob(s)); }
   function seek(t) {
     S.playhead = clamp(t, 0, dur());
-    if (P.plan) playRanges([{ a: S.playhead, b: dur() }]);
+    if (P.plan) playThrough(S.playhead);
     updateLcd();
     requestDraw();
   }
@@ -1438,9 +2086,11 @@
   function columnColors(t0, t1, cols) {
     const out = new Array(cols), step = (t1 - t0) / cols;
     if (S.mode === "trim") {
-      for (let x = 0; x < cols; x++) {
-        const t = t0 + (x + 0.5) * step, inside = S.sections.some((q) => t >= q.a && t < q.b);
-        out[x] = (S.trimMode === "keep") === inside ? C.wave : C.off;
+      const live = resultParts().flatMap((p) => p.ranges).sort((p, q) => p.a - q.a);
+      for (let x = 0, k = 0; x < cols; x++) {
+        const t = t0 + (x + 0.5) * step;
+        while (k < live.length && live[k].b <= t) k++;
+        out[x] = k < live.length && t >= live[k].a ? C.wave : C.off;
       }
       return out;
     }
@@ -1450,10 +2100,33 @@
       const t = t0 + (x + 0.5) * step;
       while (k < S.songs.length && S.songs[k].end <= t) k++;
       const s = S.songs[k];
-      out[x] = s && t >= s.start && (s.on || !any) && !inSkip(s, t) ? C.pal[k % 8] : C.off;
+      out[x] = s && t >= s.start && (s.on || !any) && !inSkip(s, t) && !(silOf(s) && songSilences(s).some((q) => t >= q.a && t < q.b)) ? C.pal[k % 8] : C.off;
     }
     return out;
   }
+
+  // Volume and fades as they'll sound, for drawing: { a, b, g (gain), fi, fo } per song or section
+  function soundLooks() {
+    const known = (rs, fx) => { const m = S.sound.match && knownLoud(hearing(rs, fx)); return m ? D.matchDb(m.lufs) : 0; };
+    const look = (a, b, fx, rs, xi = 0, xo = 0) => {
+      const f = fx || {}, len = b - a, sp = f.speed || 1; // a 2 s fade covers 3 s of the recording at 1.5x
+      let fi = Math.min(len, (f.fi || xi) * sp), fo = Math.min(len, (f.fo || xo) * sp);
+      if (fi + fo > len) { fi *= len / (fi + fo); fo = len - fi; }
+      return { a, b, g: D.dbToGain(known(rs, fx) + (f.gain || 0)), fi, fo };
+    };
+    let xs;
+    if (S.mode === "split") xs = S.songs.map((s) => look(s.start, s.end, s.fx, songRanges(s)));
+    else {
+      const list = resultParts(), last = list.length - 1;
+      const x = D.layout(list.map((p) => Math.round(outLen(p.ranges, p.fx) * 1e4)), S.sound.xf * 1e4).x.map((v) => v / 1e4);
+      xs = list.map((p, k) => look(p.a, p.b, p.fx, p.loud || p.ranges, k ? x[k] : 0, k < last ? x[k + 1] : 0));
+    }
+    return xs.filter((l) => l.g !== 1 || l.fi || l.fo);
+  }
+  const fadeAt = (l, t) => {
+    const c = (k) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(k, 0, 1));
+    return (l.fi ? c((t - l.a) / l.fi) : 1) * (l.fo ? c((l.b - t) / l.fo) : 1);
+  };
 
   function renderStatic() {
     const ctx = sg;
@@ -1480,7 +2153,7 @@
         ctx.fillStyle = rgba(col, act ? 0.14 : 0.06);
         ctx.fillRect(xa, top, xb - xa, bh);
         if (any && !s.on) { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
-        for (const k of s.skips || []) {
+        for (const k of [...(s.skips || []), ...songSilences(s)]) {
           const ka = tToX(k.a), kb = tToX(k.b);
           ctx.fillStyle = C.well; ctx.fillRect(ka, top, kb - ka, bh);
           ctx.fillStyle = hatch(ctx); ctx.fillRect(ka, top, kb - ka, bh);
@@ -1492,6 +2165,9 @@
         if (S.trimMode === "keep") { ctx.fillStyle = C.selSoft; ctx.fillRect(xa, top, xb - xa, bh); }
         else { ctx.fillStyle = hatch(ctx); ctx.fillRect(xa, top, xb - xa, bh); }
       });
+      // shortened silences
+      ctx.fillStyle = hatch(ctx);
+      for (const p of resultParts()) for (const k of silencesIn(p.a, p.b, silOf(p))) ctx.fillRect(tToX(k.a), top, tToX(k.b) - tToX(k.a), bh);
     }
 
     // centre line
@@ -1499,7 +2175,15 @@
     ctx.fillRect(0, Math.round(mid), W, 1);
 
     // waveform: peak envelope (soft) + RMS body (solid)
-    const d = columns(t0, t1, W), cols = columnColors(t0, t1, W);
+    const d = columns(t0, t1, W), cols = columnColors(t0, t1, W), looks = soundLooks();
+    // draw it as loud as it will be
+    for (const l of looks) {
+      const top1 = (bh / 2 - 1) / amp;
+      for (let x = Math.max(0, Math.floor(tToX(l.a))), e = Math.min(W, Math.ceil(tToX(l.b))); x < e; x++) {
+        const f = l.g * fadeAt(l, t0 + ((x + 0.5) / W) * (t1 - t0));
+        d.mn[x] = Math.max(-top1, d.mn[x] * f); d.mx[x] = Math.min(top1, d.mx[x] * f); d.rm[x] *= f;
+      }
+    }
     for (const pass of [0, 1]) {
       ctx.globalAlpha = pass ? 1 : 0.5;
       let cur = null;
@@ -1516,6 +2200,32 @@
       }
     }
     ctx.globalAlpha = 1;
+
+    // fades as slopes
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = C.ink;
+    ctx.globalAlpha = 0.75;
+    for (const l of looks) for (const [a, b] of [[l.a, l.a + l.fi], [l.b - l.fo, l.b]]) {
+      const xa = tToX(a), xb = tToX(b);
+      if (b - a < 1e-6 || xb < 0 || xa > W || xb - xa < 2) continue;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        for (let k = 0; k <= 24; k++) { const t = a + ((b - a) * k) / 24; ctx.lineTo(tToX(t), mid + side * fadeAt(l, t) * (bh / 2 - 5)); }
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1;
+
+    // the stretch marked as noise
+    const nz = S.sound.noise;
+    if (nz && soundOpen && sndPage === "clean") {
+      const xa = tToX(nz.a), w = Math.max(2, tToX(nz.b) - xa);
+      ctx.fillStyle = rgba(C.ink, 0.1); ctx.fillRect(xa, top, w, bh);
+      ctx.strokeStyle = C.ink; ctx.setLineDash([4, 3]); ctx.strokeRect(xa + 0.5, top + 0.5, w - 1, bh - 1); ctx.setLineDash([]);
+      ctx.font = `600 11px ${C.font}`; ctx.textBaseline = "middle"; ctx.fillStyle = C.ink;
+      ctx.fillText("noise", clamp(xa + 5, 4, W - 40), top + bh - 10);
+    }
 
     // song labels, edges
     ctx.font = `600 11px ${C.font}`;
@@ -1557,7 +2267,7 @@
       S.sections.forEach((q, i) => {
         const xa = tToX(q.a), xb = tToX(q.b), act = many && i === S.secIdx;
         if (xb < -10 || xa > W + 10) return;
-        const tag = (S.trimMode === "keep" ? "KEEP " : "CUT ") + fmt(q.b - q.a, 1);
+        const tag = S.trimMode === "keep" ? "KEEP " + fmt(outLen(secRanges(q), q.fx), 1) : "CUT " + fmt(q.b - q.a, 1);
         ctx.fillStyle = rgba(C.sel.startsWith("#") ? C.sel : "#e3b660", act ? 0.6 : 0.35);
         ctx.fillRect(xa, 3, Math.max(1, xb - xa), LANE - 6);
         let tx = Math.max(0, xa) + 6;
@@ -1621,7 +2331,7 @@
   const wholeMarked = () => S.sections.length === 1 && S.sections[0].b - S.sections[0].a >= dur() * 0.9;
   function songCovered(s) {
     if (wholeMarked()) return false;
-    return songRanges(s).every((r) => S.sections.some((q) => q.a <= r.a + 0.02 && q.b >= r.b - 0.02));
+    return songParts(s).every((r) => S.sections.some((q) => q.a <= r.a + 0.02 && q.b >= r.b - 0.02));
   }
   function drawSongMarks(ctx) {
     ctx.save();
@@ -1674,7 +2384,7 @@
   }
   function toggleSongSection(s) {
     if (!S.buf || !s) return;
-    const name = s.auto ? s.title : `“${s.title}”`, rs = songRanges(s);
+    const name = s.auto ? s.title : `“${s.title}”`, rs = songParts(s);
     const own = rs.map((r) => S.sections.findIndex((q) => Math.abs(q.a - r.a) < 0.02 && Math.abs(q.b - r.b) < 0.02));
     if (own.every((k) => k >= 0)) {
       // already marked as its own section(s): clicking again takes it out
@@ -1690,7 +2400,11 @@
     // the whole recording marked: start over with just this song
     if (wholeMarked()) S.sections = [];
     let n = nextN();
-    for (const r of rs) S.sections.push({ a: r.a, b: r.b, n: n++ });
+    rs.forEach((r, k) => {
+      const q = { a: r.a, b: r.b, n: n++ }, fx = s.fx || {};
+      setFxOf(q, { ...fx, fi: k ? null : fx.fi, fo: k < rs.length - 1 ? null : fx.fo });
+      S.sections.push(q);
+    });
     normSections(rs[0].a + 0.001);
     changed();
     if (S.trimMode === "delete") status(`${name} will be cut out. Click other song names to cut them too.`);
@@ -1815,9 +2529,10 @@
   wave.addEventListener("pointerdown", (e) => {
     if (!S.buf || e.button !== 0 || !$("busy").hidden) return;
     const chip = chipAt(localX(e), localY(e));
-    if (chip) { e.preventDefault(); toggleSongSection(chip); return; }
+    if (chip && !marking) { e.preventDefault(); toggleSongSection(chip); return; }
     wave.setPointerCapture(e.pointerId);
-    const x = localX(e), t = xToT(x), edge = hitEdge(x);
+    const x = localX(e), t = xToT(x), edge = marking ? null : hitEdge(x);
+    if (marking) { drag = { kind: "noise", anchor: t, before: snapshot() }; return; }
     if (edge) { drag = { kind: "edge", edge, before: snapshot(), moved: false }; return; }
     if (S.mode === "trim") {
       drag = { kind: "select", anchor: t, x0: x, before: snapshot(), base: S.sections.map((q) => ({ ...q })), add: e.shiftKey, moved: false };
@@ -1832,6 +2547,7 @@
     const x = localX(e), t = xToT(x);
     S.hoverT = t;
     $("hoverTime").textContent = fmt(t);
+    if (!drag && marking) { wave.style.cursor = "crosshair"; requestDraw(); return; }
     if (!drag) {
       const chip = chipAt(x, localY(e)), cid = chip ? chip.id : null;
       if (cid !== hoverChip) {
@@ -1867,6 +2583,9 @@
         syncReadouts();
         staticDirty = true;
       }
+    } else if (drag.kind === "noise") {
+      S.sound.noise = { a: clamp(Math.min(drag.anchor, t), 0, dur()), b: clamp(Math.max(drag.anchor, t), 0, dur()) };
+      staticDirty = true;
     } else if (drag.kind === "pan") {
       if (Math.abs(x - drag.x0) > 4) drag.moved = true;
       if (drag.moved) { const span = drag.v0.t1 - drag.v0.t0, dt = ((x - drag.x0) / W) * span; setView(drag.v0.t0 - dt, drag.v0.t1 - dt); }
@@ -1912,6 +2631,19 @@
         seek(t);
         syncReadouts();
         staticDirty = true;
+      }
+    } else if (d.kind === "noise") {
+      const n = S.sound.noise;
+      if (!n || n.b - n.a < 0.3) { S.sound.noise = null; staticDirty = true; status("That's too short to learn from. Drag across at least a third of a second.", "warn"); }
+      else {
+        markNoise(false);
+        record(d.before);
+        // marking noise is asking to have it removed
+        const xs = soundTargets(), start = xs.length && !xs.some((x) => x.fx && x.fx.nr);
+        if (start) for (const x of xs) setFxOf(x, { ...x.fx, nr: 50 });
+        changed();
+        playAgain();
+        status(`Noise marked from ${fmt(n.a, 1)} to ${fmt(n.b, 1)}. ` + (start ? "Noise cleanup is on at 50 %." : "Noise cleanup now learns from it."));
       }
     } else if (d.kind === "pan") {
       wave.style.cursor = "grab";
@@ -2094,46 +2826,11 @@
     await w.close();
   }
 
-  async function sliceAudio(ranges, fade) {
-    const sr = S.buf.sampleRate, nch = S.buf.numberOfChannels;
-    const segs = ranges.map((r) => ({ a: Math.round(r.a * sr), b: Math.round(r.b * sr) })).filter((r) => r.b > r.a);
-    const total = segs.reduce((acc, r) => acc + r.b - r.a, 0);
-    const channels = [];
-    const seams = [];
-    for (let c = 0; c < nch; c++) channels.push(new Float32Array(total));
-    let o = 0;
-    for (let i = 0; i < segs.length; i++) {
-      const r = segs[i];
-      // long recordings: decode just this stretch
-      const src = S.long ? (await S.long.read(r.a / sr, r.b / sr)).channels : null;
-      for (let c = 0; c < nch; c++) channels[c].set(src ? src[Math.min(c, src.length - 1)].subarray(0, r.b - r.a) : S.chans[c].subarray(r.a, r.b), o);
-      o += r.b - r.a;
-      if (i < segs.length - 1) seams.push(o);
-    }
-    if (total > 8) {
-      // joins between pieces always get a short click-free taper
-      const T = Math.max(2, Math.min(Math.round(0.005 * sr), Math.floor(total / 8)));
-      for (const ch of channels) {
-        for (const m of seams) for (let k = 0; k < T; k++) { const gk = k / T; if (m - 1 - k >= 0) ch[m - 1 - k] *= gk; if (m + k < total) ch[m + k] *= gk; }
-      }
-    }
-    if (fade > 0 && total > 8) {
-      const F = Math.max(2, Math.min(Math.round(fade * sr), Math.floor(total / 3)));
-      const curve = new Float32Array(F);
-      for (let k = 0; k < F; k++) curve[k] = 0.5 - 0.5 * Math.cos((Math.PI * k) / F);
-      for (const ch of channels) {
-        for (let k = 0; k < F; k++) { ch[k] *= curve[k]; ch[total - 1 - k] *= curve[k]; }
-      }
-    }
-    return { sampleRate: sr, length: total, channels };
-  }
-
   function exportPlan(only) {
     const artist = $("tagArtist").value.trim(), album = $("tagAlbum").value.trim(), year = $("tagYear").value.trim();
-    const fade = parseFloat($("optFade").value) || 0;
     if (S.mode === "trim") {
       const base = safeName(album || (S.src && S.src.title) || "audio", "audio");
-      return [{ id: null, name: base + " (trim)", ranges: resultRanges(), fade, tags: { title: album || (S.src && S.src.title) || "", artist, album, year } }];
+      return [{ id: null, name: base + " (trim)", job: resultJob(), tags: { title: album || (S.src && S.src.title) || "", artist, album, year } }];
     }
     const on = exportSongs();
     let list = on.map((s, i) => ({ s, n: i + 1 }));
@@ -2145,7 +2842,7 @@
     }
     const total = Math.max(on.length, list.length);
     return list.map(({ s, n }) => ({
-      id: s.id, name: `${pad2(n)} - ${safeName(s.title, "Track " + pad2(n))}`, ranges: songRanges(s), fade,
+      id: s.id, name: `${pad2(n)} - ${safeName(s.title, "Track " + pad2(n))}`, job: songJob(s),
       tags: { title: s.title, artist, album, year, track: n, total },
     }));
   }
@@ -2154,8 +2851,8 @@
     if (!S.buf || S.exporting) return;
     const plan = exportPlan(opts.only);
     if (!plan.length) return;
-    const fv = $("optFormat").value, isMp3 = fv !== "wav", kbps = isMp3 ? parseInt(fv.split("-")[1], 10) : 0, ext = isMp3 ? "mp3" : "wav";
-    if (isMp3 && !window.lamejs) { note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose WAV, or reinstall Trim Bench.", "warn"); return; }
+    const fv = $("optFormat").value, [ext, rate] = fv.split("-"), isMp3 = ext === "mp3", kbps = +rate || 0;
+    if (isMp3 && !window.lamejs) { note("The MP3 encoder is missing (app/vendor/lame.min.js). Choose another format, or reinstall Trim Bench.", "warn"); return; }
     // ask for folder permission first, while the click still counts as a user action
     let useLocal = false;
     if (!helper.on && localDir.handle) {
@@ -2168,9 +2865,9 @@
     const btn = $("btnExport");
     btn.disabled = false;
     $("exportLabel").textContent = "Cancel export";
-    btn.onclick = () => { cancelled = true; $("exportLabel").textContent = "Cancelling…"; for (const w of workers) w.terminate(); };
+    btn.onclick = () => { cancelled = true; $("exportLabel").textContent = "Cancelling…"; for (const w of [...workers, ...hosts]) w.terminate(); };
     note("");
-    const folder = exportFolder(), files = [], workers = [];
+    const folder = exportFolder(), files = [], workers = [], hosts = [];
     const prog = new Map();
     let done = 0;
     const showProg = () => {
@@ -2182,25 +2879,36 @@
     try {
       // several songs encode at once in background workers (falls back to one at a time)
       let lanes = 1;
-      if (isMp3) {
+      if (ext === "m4a") lanes = Math.min(2, plan.length); // the browser encodes M4A in the background itself
+      if (isMp3 || ext === "flac") {
         const want = clamp((navigator.hardwareConcurrency || 2) - 1, 1, 4);
         for (let i = 0; i < Math.min(want, plan.length); i++) {
-          const w = await TE.mp3Worker(window.lamejs.toString());
+          const w = await (isMp3 ? TE.mp3Worker(window.lamejs.toString()) : TF.flacWorker());
           if (!w) break;
           workers.push(w);
         }
         lanes = Math.max(1, workers.length);
       }
+      // effects take a while to work out, so then every song gets its own sound engine
+      const heavy = plan.some((it) => it.job.parts.some((p) => effects(p.fx)));
+      if (heavy && plan.length > 1) {
+        if (ext === "wav") lanes = clamp((navigator.hardwareConcurrency || 2) - 1, 1, Math.min(3, plan.length));
+        for (let i = 0; i < lanes; i++) { const h = await D.open(); if (!h.worker) break; hosts.push(h); }
+      }
       const queue = plan.slice();
-      const handle = async (it, worker) => {
+      const handle = async (it, worker, host) => {
         const fname = it.name + "." + ext;
         if (it.id != null) rowState(it.id, "…");
         prog.set(it, 0);
         showProg();
         await sleep(0);
-        const seg = await sliceAudio(it.ranges, it.fade);
-        const onP = (p) => { prog.set(it, p); showProg(); if (it.id != null) rowState(it.id, Math.round(p * 100) + "%"); };
-        const blob = !isMp3 ? TE.wav(seg, it.tags)
+        const showP = (p) => { prog.set(it, p); showProg(); if (it.id != null) rowState(it.id, Math.round(p * 100) + "%"); };
+        const half = heavy ? 0.5 : 0; // with effects, working out the sound is about half the job
+        const seg = await renderJob(it.job, () => !cancelled, host, half ? (p) => showP(p * half) : null);
+        const onP = (p) => showP(half + p * (1 - half));
+        const blob = ext === "wav" ? TE.wav(seg, it.tags)
+          : ext === "m4a" ? await TF.m4a(seg, kbps, it.tags, onP, () => cancelled)
+          : ext === "flac" ? (worker ? await worker.encode(seg, it.tags, onP) : new Blob(TF.flac(seg, it.tags, onP), { type: "audio/flac" }))
           : worker ? await worker.encode(seg, kbps, it.tags, onP)
             : await TE.mp3(seg, kbps, it.tags, onP, () => cancelled);
         if (cancelled) throw new Error("cancelled");
@@ -2220,7 +2928,7 @@
       };
       await Promise.all(Array.from({ length: lanes }, async (_, k) => {
         while (queue.length && !cancelled) {
-          try { await handle(queue.shift(), workers[k]); }
+          try { await handle(queue.shift(), workers[k], hosts[k]); }
           catch (e) { cancelled = true; throw e; }
         }
       }));
@@ -2248,7 +2956,7 @@
       if (e.message === "cancelled") { status("Export cancelled"); note("Export cancelled. Files already saved were kept."); }
       else { status("Export failed: " + e.message, "warn"); note("Export failed: " + e.message, "warn"); }
     } finally {
-      for (const w of workers) w.terminate();
+      for (const w of [...workers, ...hosts]) w.terminate();
       S.exporting = false;
       sprog(null);
       btn.onclick = () => runExport();
@@ -2313,8 +3021,9 @@
   $("btnZoomFit").onclick = () => setView(0, dur());
   $("btnZoomSel").onclick = () => { const s = activeSong(); if (S.mode === "split" && s) zoomTo(s.start, s.end); else if (S.mode === "trim") zoomTo(curSec().a, curSec().b); };
   $("btnFind").onclick = () => findSongs();
-  $("btnPlaySel").onclick = () => playRanges([{ ...curSec() }]);
-  $("btnPlayResult").onclick = () => playRanges(resultRanges());
+  const playSection = (q) => playJob(() => sectionJob(q));
+  $("btnPlaySel").onclick = () => playSection(curSec());
+  $("btnPlayResult").onclick = () => playJob(resultJob);
   $("btnSelAll").onclick = () => { record(); S.sections = [{ a: 0, b: dur(), n: 0 }]; S.secIdx = 0; changed(); };
   $("btnExport").onclick = () => runExport();
   $("btnHistory").onclick = showHistory;
@@ -2337,7 +3046,7 @@
     const i = +tr.dataset.i, btn = e.target.closest("button");
     if (btn && btn.dataset.act === "del") { removeSection(i); return; }
     if (btn && (btn.dataset.act === "up" || btn.dataset.act === "down")) { moveSection(i, secNum(i) - 1 + (btn.dataset.act === "up" ? -1 : 1)); return; }
-    if (btn && btn.dataset.act === "play") { S.secIdx = i; playRanges([{ ...S.sections[i] }]); syncReadouts(); staticDirty = true; requestDraw(); return; }
+    if (btn && btn.dataset.act === "play") { S.secIdx = i; playSection(S.sections[i]); syncReadouts(); staticDirty = true; requestDraw(); return; }
     if (!e.target.matches("input") && S.secIdx !== i) { S.secIdx = i; syncReadouts(); reveal(S.sections[i].a, S.sections[i].b); staticDirty = true; requestDraw(); }
   });
   secBody.addEventListener("change", (e) => {
@@ -2508,11 +3217,12 @@
     if (ctrl || e.altKey) return;
     if (e.key === "?") { $("dlgKeys").showModal(); return; }
     if (!S.buf) return;
+    if (e.target.type === "range" && /^(Arrow|Home|End|Page)/.test(e.key)) return; // they move the slider
     const step = e.shiftKey ? 10 : 1;
     switch (e.key) {
       case " ": e.preventDefault(); togglePlay(); break;
-      case "Escape": stopPlay(); break;
-      case "Enter": { const s = activeSong(); if (S.mode === "split" && s) { e.preventDefault(); playSong(s); } else if (S.mode === "trim") playRanges(resultRanges()); break; }
+      case "Escape": if (marking) { markNoise(false); status("Marking cancelled."); } else stopPlay(); break;
+      case "Enter": { const s = activeSong(); if (S.mode === "split" && s) { e.preventDefault(); playSong(s); } else if (S.mode === "trim") playJob(resultJob); break; }
       case "Home": e.preventDefault(); seek(0); reveal(0, 0.01); break;
       case "End": e.preventDefault(); seek(dur()); reveal(dur() - 0.01, dur()); break;
       case "ArrowLeft": e.preventDefault(); seek(S.playhead - step); reveal(S.playhead, S.playhead); break;
@@ -2567,6 +3277,11 @@
 
   /* ================================================================ init */
   $("optFormat").value = PREFS.format;
+  TF.m4aSupported().then((ok) => {
+    if (ok) return;
+    for (const o of [...$("optFormat").options]) if (o.value.startsWith("m4a")) o.remove();
+    if (!$("optFormat").value) $("optFormat").value = "mp3-192";
+  });
   $("optFade").value = PREFS.fade;
   $("optMin").value = PREFS.minLen;
   $("optSens").value = PREFS.sens;

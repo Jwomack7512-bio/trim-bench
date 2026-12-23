@@ -26,7 +26,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = "2.2"
+VERSION = "2.4"
 DEFAULT_PORT = 47815
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.join(HERE, "app")
@@ -634,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
     def save_upload(self, query):
         name = clean_name((query.get("name") or [""])[0], "")
         ext = os.path.splitext(name)[1].lower()
-        if not name or ext not in (".mp3", ".wav", ".zip"):
+        if not name or ext not in (".mp3", ".m4a", ".flac", ".wav", ".zip"):
             return self.send_error_json(400, "bad file name")
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0 or length > 4 * 1024 ** 3:

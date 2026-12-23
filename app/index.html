@@ -14,6 +14,7 @@
     <symbol id="i-logo" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="5" fill="var(--accent)" stroke="none"/><path d="M6 12v0M8.5 9v6M11 6.5v11M13.5 9.5v5M16 8v8M18.5 11v2" stroke="var(--accent-ink)" stroke-width="1.8"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M5 4v6M5 14v6M12 4v2M12 10v10M19 4v10M19 18v2"/><circle cx="5" cy="12" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="19" cy="16" r="2"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4L19 12z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
@@ -171,7 +172,10 @@
 
     <!-- auto split (split mode) -->
     <div class="panel find split-only">
-      <h2>Find songs</h2>
+      <div class="ptabs" role="tablist" aria-label="Panel">
+        <button role="tab" data-ptab="main" class="on" aria-selected="true">Find songs</button>
+        <button role="tab" data-ptab="sound" aria-selected="false" title="Volume, fades, tone, speed, pitch and noise cleanup"><svg><use href="#i-sound"/></svg>Sound</button>
+      </div>
       <div class="field">
         <label for="optCount">How many songs?</label>
         <div class="countrow">
@@ -203,7 +207,12 @@
 
     <!-- selection (trim mode) -->
     <div class="panel trimsel trim-only">
-      <div class="h2row"><h2>Sections</h2><button class="tbtn sm" id="btnAddSec" title="Add another section at the playhead"><svg><use href="#i-plus"/></svg>Add section</button></div>
+      <div class="h2row">
+        <div class="ptabs" role="tablist" aria-label="Panel">
+          <button role="tab" data-ptab="main" class="on" aria-selected="true">Sections</button>
+          <button role="tab" data-ptab="sound" aria-selected="false" title="Volume, fades, matching and crossfade"><svg><use href="#i-sound"/></svg>Sound</button>
+        </div>
+        <button class="tbtn sm" id="btnAddSec" title="Add another section at the playhead"><svg><use href="#i-plus"/></svg>Add section</button></div>
       <table class="songtable sectable" id="secTable">
         <thead><tr><th class="c-grip"></th><th class="c-n">#</th><th>Start</th><th>End</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
         <tbody id="secBody"></tbody>
@@ -220,6 +229,71 @@
       </div>
       <p class="hint pick" id="songPick" hidden>The songs from <b>Split into songs</b> show as dashed lines. <b>Click a song's name</b> at the top of the waveform to add the whole song; songs play in the order you click them.</p>
       <p class="hint">Drag across the waveform to mark a part. <b>Shift+drag</b> or <b>Add section</b> marks more. With <b>Keep &amp; combine</b>, the parts are joined into one file in the order of the list: drag a row by its dotted handle, or use the arrows, to change it. Drag the amber edges to adjust a part.</p>
+    </div>
+
+    <!-- sound (both modes): takes the place of Find songs or Sections while its tab is open -->
+    <div class="panel sound" id="soundPanel" data-showing="vol">
+      <div class="ptabs" role="tablist" aria-label="Panel">
+        <button role="tab" data-ptab="main" aria-selected="false" id="ptabMain">Find songs</button>
+        <button role="tab" data-ptab="sound" class="on" aria-selected="true"><svg><use href="#i-sound"/></svg>Sound</button>
+      </div>
+      <div class="sndcols">
+        <div class="sndcol" id="sndOne">
+          <div class="sndhead">
+            <h2 id="sndFor">Sound</h2>
+            <span class="sndnav trim-only" id="sndNav">
+              <button class="mini" id="sndPrev" title="Previous section" aria-label="Previous section"><svg><use href="#i-up"/></svg></button>
+              <button class="mini" id="sndNext" title="Next section" aria-label="Next section"><svg><use href="#i-down"/></svg></button>
+            </span>
+            <button class="linkbtn" id="sndAll">Apply to all</button>
+            <button class="linkbtn" id="sndReset" title="Back to the original sound, on all four pages">Reset</button>
+          </div>
+          <div class="seg wide sndpages" role="tablist" aria-label="Sound settings">
+            <button role="tab" data-snd="vol" class="on" aria-selected="true">Volume</button>
+            <button role="tab" data-snd="tone" aria-selected="false">Tone</button>
+            <button role="tab" data-snd="speed" aria-selected="false">Speed</button>
+            <button role="tab" data-snd="clean" aria-selected="false">Clean up</button>
+          </div>
+          <div class="sndpage" data-page="vol">
+            <div class="srow"><label for="sndGain">Volume</label><input id="sndGain" type="range" min="-24" max="12" step="0.5" value="0" title="Double-click to put it back to 0"><output for="sndGain"></output></div>
+            <div class="field two">
+              <div><label for="sndIn">Fade in</label><select id="sndIn" title="Starts quiet and rises over this long"></select></div>
+              <div><label for="sndOut">Fade out</label><select id="sndOut" title="Sinks to silence over this long at the end"></select></div>
+            </div>
+          </div>
+          <div class="sndpage" data-page="tone" hidden>
+            <div class="srow"><label for="sndBass">Bass</label><input id="sndBass" type="range" min="-12" max="12" step="1" value="0" title="Low notes and drums. Double-click to put it back to 0"><output for="sndBass"></output></div>
+            <div class="srow"><label for="sndMid">Middle</label><input id="sndMid" type="range" min="-12" max="12" step="1" value="0" title="Voices and most instruments. Double-click to put it back to 0"><output for="sndMid"></output></div>
+            <div class="srow"><label for="sndHigh">Treble</label><input id="sndHigh" type="range" min="-12" max="12" step="1" value="0" title="Cymbals and brightness. Double-click to put it back to 0"><output for="sndHigh"></output></div>
+            <div class="srow pick"><label for="sndTone">Preset</label><select id="sndTone"></select></div>
+          </div>
+          <div class="sndpage" data-page="speed" hidden>
+            <div class="srow"><label for="sndSpeed">Speed</label><input id="sndSpeed" type="range" min="0.5" max="2" step="0.05" value="1" title="Faster or slower at the same pitch. Double-click to put it back to 1×"><output for="sndSpeed"></output></div>
+            <div class="srow"><label for="sndPitch">Pitch</label><input id="sndPitch" type="range" min="-12" max="12" step="0.5" value="0" title="Higher or lower at the same speed, in semitones (12 is one octave). Double-click to put it back to 0"><output for="sndPitch"></output></div>
+            <p class="hint" id="sndSpeedHint"></p>
+          </div>
+          <div class="sndpage" data-page="clean" hidden>
+            <div class="srow"><label for="sndNr">Noise</label><input id="sndNr" type="range" min="0" max="100" step="5" value="0" title="How strongly steady noise is turned down. Double-click to switch it off"><output for="sndNr"></output></div>
+            <p class="hint"><span id="sndNrHint"></span> <button class="linkbtn" id="sndMark"></button></p>
+            <div class="field two">
+              <div><label for="sndHum">Hum</label><select id="sndHum" title="The low buzz that mains power leaves in recordings">
+                <option value="0">Leave it</option><option value="60">60 Hz (Americas)</option><option value="50">50 Hz (elsewhere)</option><option value="mix" hidden>Mixed</option></select></div>
+              <div><label for="sndSil">Shorten silences</label><select id="sndSil" title="Cuts long silences down to a short pause">
+                <option value="0">Off</option><option value="0.5">Over 0.5 s</option><option value="1">Over 1 s</option><option value="2">Over 2 s</option><option value="3">Over 3 s</option><option value="5">Over 5 s</option><option value="mix" hidden>Mixed</option></select></div>
+            </div>
+            <p class="hint" id="sndSilHint"></p>
+          </div>
+        </div>
+        <div class="sndcol sndwhole">
+          <h2 class="trim-only">Whole result</h2>
+          <label class="check"><input type="checkbox" id="sndMatch"><span><b>Match volume</b><br><span id="sndMatchHint">Makes every song equally loud.</span></span></label>
+          <div class="field trim-only" id="sndXfWrap">
+            <label for="sndXf">Crossfade between parts</label>
+            <select id="sndXf" title="The end of each part blends into the start of the next"></select>
+          </div>
+          <p class="hint" id="sndXfHint"></p>
+        </div>
+      </div>
     </div>
 
     <!-- export (both modes) -->
@@ -239,12 +313,15 @@
             <option value="mp3-256">MP3 · 256 kbps</option>
             <option value="mp3-192" selected>MP3 · 192 kbps</option>
             <option value="mp3-128">MP3 · 128 kbps</option>
-            <option value="wav">WAV · 16-bit</option>
+            <option value="m4a-192">M4A · 192 kbps</option>
+            <option value="m4a-128">M4A · 128 kbps</option>
+            <option value="flac">FLAC · full quality</option>
+            <option value="wav">WAV · full quality</option>
           </select>
         </div>
         <div>
           <label for="optFade">Edges</label>
-          <select id="optFade">
+          <select id="optFade" title="How each file starts and ends. A song's own fades, in the Sound tab, replace this">
             <option value="0.005" selected>Click-free (5 ms)</option>
             <option value="0.5">Fade 0.5 s</option>
             <option value="1.5">Fade 1.5 s</option>
@@ -358,8 +435,8 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 2.2</h3>
-    <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged file.</p>
+    <h3>Trim Bench 2.4</h3>
+    <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, adjust how they sound, and export each song as its own tagged file.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
   </form>
@@ -371,6 +448,8 @@
 <script src="split.js"></script>
 <script src="demo.js"></script>
 <script src="encode.js"></script>
+<script src="formats.js"></script>
+<script src="dsp.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -183,10 +183,11 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
 .field.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .field.two > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field label, .lbl { font-size: 11px; font-weight: 600; color: var(--muted); }
-.field input, .field select, textarea {
+.field input, .field select, .srow select, textarea {
   height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--field); min-width: 0; width: 100%;
 }
-.field input:focus, .field select:focus, textarea:focus { outline: 0; border-color: var(--accent); }
+.field input:focus, .field select:focus, .srow select:focus, textarea:focus { outline: 0; border-color: var(--accent); }
+.srow input[type=range] { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 .field input[type=range] { padding: 0; border: 0; background: none; accent-color: var(--accent); }
 select { cursor: default; }
 .countrow { display: flex; gap: 10px; align-items: center; }
@@ -218,6 +219,57 @@ select { cursor: default; }
 .panel.export .pfoot { flex: none; display: flex; flex-direction: column; gap: 7px; padding: 9px 14px 10px; border-top: 1px solid var(--line); background: var(--panel); }
 .pfoot .note { min-height: 0; }
 .pfoot .note:empty { display: none; }
+
+/* the two tabs of the middle panel: Find songs (or Sections) and Sound */
+.ptabs { display: flex; gap: 14px; flex: none; }
+.ptabs button { display: inline-flex; align-items: center; gap: 5px; padding: 0 0 5px; border: 0; border-bottom: 2px solid transparent; background: none; cursor: default;
+  font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
+.ptabs button svg { width: 13px; height: 13px; }
+.ptabs button:hover { color: var(--ink); }
+.ptabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+.h2row .ptabs { flex: 1; }
+.panel.find > .tbtn.wide { flex: none; }
+.app.tab-sound .panel.find, .app.tab-sound .panel.trimsel, .app:not(.tab-sound) .panel.sound { display: none; }
+.sndcols { display: flex; flex-direction: column; gap: 9px; }
+.mode-trim .sndcols { flex-direction: row; gap: 28px; }
+.mode-trim .sndcol { flex: 1 1 0; max-width: 340px; }
+.sndcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sound .field { gap: 2px; }
+.sound .field.two { gap: 2px 10px; }
+.mode-split .sndwhole { border-top: 1px solid var(--line-soft); padding-top: 9px; }
+.sndhead { display: flex; align-items: center; gap: 10px; min-height: 18px; }
+.sndhead .linkbtn { flex: none; }
+.sndhead .linkbtn:disabled { color: var(--faint); text-decoration: none; cursor: default; }
+@media (max-height: 600px) { .sndcol { gap: 5px; } .sndpage { gap: 4px; } .sndcols { gap: 6px; } .mode-split .sndwhole { padding-top: 6px; } }
+.panel .sndhead h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 0; text-transform: none; font-size: 13px; color: var(--ink); }
+.sndwhole h2 { min-height: 18px; }
+.panel .sndwhole h2 { letter-spacing: 0; text-transform: none; font-size: 13px; color: var(--ink); }
+.sndnav { display: inline-flex; margin: -4px 0; }
+.sndnav .mini { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; border-radius: 4px; color: var(--muted); }
+.sndnav .mini:hover { background: var(--raised-hi); color: var(--ink); }
+.sndnav .mini svg { width: 14px; height: 14px; }
+.sndpage { display: flex; flex-direction: column; gap: 7px; }
+.sndpage[hidden] { display: none; }
+.sndpages { height: 26px; }
+.sndpages button { padding: 0 4px; font-size: 12px; position: relative; }
+/* a dot on the pages where something has been changed */
+.sndpages button.has::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 4px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.srow { display: grid; grid-template-columns: 48px 1fr 50px; align-items: center; gap: 8px; min-height: 22px; }
+.srow.pick { grid-template-columns: 48px 1fr; }
+.srow label { font-size: 12px; color: var(--muted); }
+.srow output { font: 12px var(--mono); text-align: right; white-space: nowrap; }
+.sound .hint .warn { color: var(--danger); }
+.sound .hint .linkbtn { display: inline; padding: 0; white-space: nowrap; }
+.mode-split .sound:not([data-showing="vol"]) .sndwhole { display: none; } /* there it only holds Match volume */
+.sound .check b { color: var(--ink); font-weight: 600; }
+.sound .field input:disabled, .sound .field select:disabled { opacity: .45; }
+/* the small mark on songs and sections that have sound settings */
+.fxm { display: inline-flex; color: var(--accent); vertical-align: -1px; }
+.fxm svg { width: 12px; height: 12px; }
+.c-title { position: relative; }
+.c-title .fxm { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); }
+.songtable .c-title.fx input.tx { padding-right: 22px; }
+.sectable .c-n .fxm { margin-left: 4px; }
 
 /* songs table */
 .tablewrap { position: relative; flex: 1; overflow: auto; min-height: 0; }
@@ -256,7 +308,7 @@ select { cursor: default; }
 .h2row { display: flex; align-items: center; gap: 10px; }
 .hint.pick { margin: 0; padding: 6px 9px; border-radius: 5px; background: var(--accent-soft); color: var(--ink); }
 .h2row h2, .h2row h3 { flex: 1; }
-.sectable .c-n { width: 30px; }
+.sectable .c-n { width: 40px; }
 .sectable .c-len { width: 64px; }
 .sectable .c-act { width: 62px; }
 /* play-order controls (Keep & combine with two or more parts) */
@@ -353,7 +405,11 @@ select { cursor: default; }
   .panels .panel.export { display: contents; }
   .panel.export .pscroll { order: 3; }
   .panel.export .pfoot { order: 4; position: sticky; bottom: 0; z-index: 2; margin: auto -10px 0; box-shadow: 0 -4px 10px rgba(0,0,0,.18); }
-  .panel.find, .panel.trimsel { order: 2; }
+  .panel.find, .panel.trimsel, .panel.sound { order: 2; }
+  .panel .sndhead h2::before, .panel .sndwhole h2::before { display: none; }
+  .mode-split .sndcols { flex-direction: row; gap: 28px; }
+  .mode-split .sndcol { flex: 1 1 0; max-width: 340px; }
+  .mode-split .sndwhole { border-top: 0; padding-top: 0; }
   .panel.songs { order: 1; }
   #btnOpenFolder span { display: inline; }
 }
