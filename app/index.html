@@ -39,7 +39,10 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
     <symbol id="i-join" viewBox="0 0 24 24"><path d="M3 8h6v8H3zM15 8h6v8h-6z"/><path d="M9 12h6" stroke-dasharray="2 2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><rect x="2" y="4" width="13" height="6" rx="1.5"/><rect x="9" y="14" width="13" height="6" rx="1.5"/></symbol>
+    <symbol id="i-smooth" viewBox="0 0 24 24"><path d="M2 7h5c5 0 5 10 10 10h5"/><path d="M2 17h5c5 0 5-10 10-10h5"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="m14 2 4 4-4 4M18 6H7a4 4 0 0 0-4 4v3m7 9-4-4 4-4m-4 4h11a4 4 0 0 0 4-4v-3"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
@@ -48,24 +51,28 @@
   </defs>
 </svg>
 
-<div class="app" id="app">
+<div class="app empty" id="app">
   <!-- ======================================================== toolbar -->
   <header class="toolbar">
     <div class="brand"><svg class="logo"><use href="#i-logo"/></svg><span>Trim Bench</span></div>
-    <button class="tbtn" id="btnOpen" title="Open an audio or video file (Ctrl+O)"><svg><use href="#i-open"/></svg><span>Open file</span></button>
+    <button class="tbtn" id="btnOpen" title="Open an audio or video file (Ctrl+O)"><svg><use href="#i-open"/></svg><span id="btnOpenLbl">Open file</span></button>
     <button class="tbtn" id="btnHistory" title="Recordings you worked on before (Ctrl+H)"><svg><use href="#i-clock"/></svg><span>History</span></button>
     <form class="urlbox" id="urlForm" autocomplete="off">
       <svg><use href="#i-link"/></svg>
-      <input id="urlInput" type="text" placeholder="Paste a YouTube link and press Enter" spellcheck="false" aria-label="YouTube link">
+      <input id="urlInput" type="text" placeholder="Paste a YouTube link" spellcheck="false" aria-label="YouTube link">
       <button type="submit" class="tbtn primary" id="btnFetch">Get audio</button>
     </form>
+    <button class="linkbtn" id="offlineHelp" hidden>Why are links offline?</button>
     <div class="seg" role="tablist" aria-label="Mode">
       <button role="tab" data-mode="split" id="modeSplit" title="Cut a long recording into separate songs">Split into songs</button>
       <button role="tab" data-mode="trim" id="modeTrim" title="Keep or cut out parts; kept parts are joined into one file in any order you like">Trim &amp; combine</button>
+      <button role="tab" data-mode="mix" id="modeMix" title="Layer songs on a timeline, blend them into each other and change the volume anywhere">Edit &amp; mix</button>
     </div>
     <div class="spacer"></div>
     <button class="ibtn" id="btnUndo" title="Undo (Ctrl+Z)" disabled><svg><use href="#i-undo"/></svg></button>
     <button class="ibtn" id="btnRedo" title="Redo (Ctrl+Y)" disabled><svg><use href="#i-redo"/></svg></button>
+    <button class="tbtn primary" id="btnShowExport" aria-haspopup="dialog" aria-controls="dlgExport" title="Export settings (Ctrl+E)" disabled><svg><use href="#i-export"/></svg>Export</button>
+    <button class="tbtn" id="btnCancelExport" title="Cancel the current export" hidden><svg><use href="#i-x"/></svg>Cancel <span id="exportPercent">0%</span></button>
     <div class="menuwrap">
       <button class="ibtn" id="btnMenu" title="More" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
       <div class="menu" id="menu" role="menu" hidden>
@@ -85,7 +92,7 @@
   </header>
 
   <!-- ===================================================== source bar -->
-  <section class="sourcebar">
+  <section class="sourcebar rec-only">
     <div class="srcname" id="srcName"><b>No recording loaded</b></div>
     <dl class="srcmeta">
       <div><dt>Length</dt><dd id="mDur">—</dd></div>
@@ -94,23 +101,44 @@
       <div><dt>Output</dt><dd id="mOut">—</dd></div>
     </dl>
   </section>
+  <!-- the same place in Edit & mix -->
+  <section class="sourcebar mixbar mix-only">
+    <div class="srcname"><b id="mixName">Edit &amp; mix</b><span class="sub" id="mixSub"></span></div>
+    <label class="check" title="Pieces click onto beats, other pieces and the playhead while you drag, trim or split them. Hold Alt to place one freely"><input type="checkbox" id="mixSnap"><span>Snap to beats</span></label>
+    <label class="check" title="When you delete or shorten something, the pieces joined to it move up, and pasting makes room for itself. Pieces after an empty stretch stay where they are"><input type="checkbox" id="mixClose"><span>Close gaps</span></label>
+    <button class="tbtn sm" id="mixNew" title="Start an empty mix. This one stays in History"><svg><use href="#i-plus"/></svg>New mix</button>
+  </section>
 
   <!-- ========================================================= editor -->
   <section class="editor" id="editor">
+    <div class="trackbar mix-only"><button class="tbtn sm" id="mixAddTrack" title="Add an empty track at the bottom"><svg><use href="#i-plus"/></svg>Add track</button></div>
     <canvas class="overview" id="ov" title="Overview — click or drag to move around"></canvas>
+    <div class="tracklist mix-only" id="trackList"></div>
     <div class="wave" id="wave">
       <canvas id="cv"></canvas>
-      <div class="welcome" id="welcome">
+      <div class="welcome mix-only" id="mixWelcome">
+        <svg class="big"><use href="#i-layers"/></svg>
+        <h1>Mix songs together</h1>
+        <p>Put songs, or pieces of them, on tracks. Where they overlap, one blends into the other, and you can change the volume anywhere.<span class="more"><br>
+           Drop files here<span class="online"> or paste a YouTube link above</span>.</span></p>
+        <div class="row">
+          <button class="tbtn primary" id="mixAddFiles"><svg><use href="#i-open"/></svg>Add files…</button>
+          <button class="tbtn" id="mixUse" hidden><svg><use href="#i-layers"/></svg><span></span></button>
+          <button class="tbtn" id="mixDemo">Try a demo mix</button>
+        </div>
+      </div>
+      <div class="welcome rec-only" id="welcome">
         <svg class="big"><use href="#i-logo"/></svg>
-        <h1>Open a recording to get started</h1>
-        <p>Drop an audio or video file anywhere in this window, or paste a YouTube link in the box above.<br>
-           Long uploads with many songs are split into separate tracks automatically.</p>
+        <h1>Open a recording</h1>
+        <p>Drop an audio or video file here<span class="online"> or paste a YouTube link above</span>.<br>
+           Trim Bench finds songs automatically in long recordings.</p>
         <div class="row">
           <button class="tbtn primary" id="wOpen"><svg><use href="#i-open"/></svg>Open file…</button>
-          <button class="tbtn" id="wDemo">Try the demo compilation</button>
+          <button class="tbtn" id="wDemo">Try splitting songs</button>
+          <button class="tbtn" id="wMix"><svg><use href="#i-layers"/></svg>Try a demo mix</button>
         </div>
         <div class="recent" id="recent" hidden>
-          <h2>Recent</h2>
+          <h2>Recent projects <button class="linkbtn" id="wHistory">View history</button></h2>
           <ul class="hlist compact" id="recentList"></ul>
         </div>
       </div>
@@ -122,7 +150,7 @@
           <button class="tbtn sm" id="busyCancel" hidden>Cancel</button>
         </div>
       </div>
-      <div class="drophint" id="dropHint" hidden><span>Drop to open</span></div>
+      <div class="drophint" id="dropHint" hidden><span id="dropText">Drop to open</span></div>
     </div>
   </section>
 
@@ -131,11 +159,14 @@
     <button class="ibtn" id="btnHome" title="Go to start (Home)"><svg><use href="#i-home"/></svg></button>
     <button class="ibtn play" id="btnPlay" title="Play / pause (Space)"><svg><use href="#i-play"/></svg></button>
     <button class="ibtn" id="btnStop" title="Stop (Esc)"><svg><use href="#i-stop"/></svg></button>
-    <div class="lcd" title="Playhead position"><span id="lcdTime">0:00.000</span><small id="lcdTotal">/ 0:00</small></div>
+    <button class="lcd" id="btnTime" title="Jump to a time (G)"><span id="lcdTime">0:00.000</span><small id="lcdTotal">/ 0:00</small></button>
+    <button class="ibtn" id="btnLoop" title="Loop selection (L)" aria-pressed="false"><svg><use href="#i-loop"/></svg></button>
+    <button class="tbtn" id="btnBefore" title="Compare with the original sound during playback (B). Export keeps your settings." aria-pressed="false">Before</button>
     <div class="vsep"></div>
     <button class="tbtn" id="btnSetIn" title="Move the start of the selected song to the playhead ( [ )"><svg><use href="#i-bracket-in"/></svg><span>Start here</span></button>
     <button class="tbtn" id="btnSetOut" title="Move the end of the selected song to the playhead ( ] )"><svg><use href="#i-bracket-out"/></svg><span>End here</span></button>
-    <button class="tbtn split-only" id="btnSplitHere" title="Cut the song in two at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split at playhead</span></button>
+    <button class="tbtn not-trim" id="btnSplitHere" title="Cut the song in two at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split at playhead</span></button>
+    <button class="tbtn mix-only" id="btnSmooth" title="Smoother join: moves the cut between two pieces to the beats near it that sound most alike, and plays it. Press again for the next best (J)"><svg><use href="#i-smooth"/></svg><span>Smoother join</span></button>
     <div class="spacer"></div>
     <span class="hover" id="hoverTime"></span>
     <button class="ibtn" id="btnZoomOut" title="Zoom out (−)"><svg><use href="#i-zoom-out"/></svg></button>
@@ -148,6 +179,12 @@
 
   <!-- ========================================================= panels -->
   <section class="panels" id="panels">
+    <nav class="compactnav" aria-label="Editor panels">
+      <button data-panel="songs" class="not-trim">Songs</button>
+      <button data-panel="find" class="split-only">Find songs</button>
+      <button data-panel="sections" class="trim-only">Sections</button>
+      <button data-panel="sound"><svg><use href="#i-sound"/></svg>Sound</button>
+    </nav>
     <!-- songs list (split mode) -->
     <div class="panel songs split-only">
       <div class="phead">
@@ -156,6 +193,7 @@
           <button class="tbtn sm" id="btnMerge" title="Merge: make the checked songs one song, keeping everything that plays between them. With nothing checked, merges the selected song with the next one (M)"><svg><use href="#i-merge"/></svg><span id="btnMergeLbl">Merge</span></button>
           <button class="tbtn sm" id="btnJoin" title="Join: make the checked songs one song, leaving out whatever plays between them (talking, or songs you didn't check). With nothing checked, joins the selected song with the next one (J)"><svg><use href="#i-join"/></svg><span id="btnJoinLbl">Join</span></button>
           <button class="tbtn sm" id="btnRemove" title="Remove the checked songs (or the selected one) from the list. Their audio won't be exported"><svg><use href="#i-trash"/></svg><span id="btnRemoveLbl">Remove</span></button>
+          <button class="tbtn sm" id="btnSongsToMix"><svg><use href="#i-layers"/></svg>Send to mix</button>
         </div>
       </div>
       <div class="tablewrap">
@@ -166,6 +204,26 @@
         <div class="tableempty" id="songsEmpty">
           <p><b>No songs marked yet.</b></p>
           <p>Use <b>Find songs</b> to detect them, or press <kbd>S</kbd> while playing to cut at the playhead.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- the songs a mix is made of (Edit & mix) -->
+    <div class="panel songs bin mix-only">
+      <div class="phead">
+        <h2>Songs in this mix <span class="count" id="binCount"></span></h2>
+        <div class="pactions">
+          <button class="tbtn sm" id="mixAdd" title="Add audio or video files, several at once if you like (Ctrl+O)"><svg><use href="#i-plus"/></svg>Add files…</button>
+        </div>
+      </div>
+      <div class="tablewrap">
+        <table class="songtable">
+          <thead><tr><th class="c-grip"></th><th class="c-title">Title</th><th class="c-bpm" title="Beats a minute">BPM</th><th class="c-len">Length</th><th class="c-act"></th></tr></thead>
+          <tbody id="binBody"></tbody>
+        </table>
+        <div class="tableempty" id="binEmpty">
+          <p><b>No songs yet.</b></p>
+          <p>Add files<span class="online">, paste a YouTube link above</span> or use <b>Send to mix</b> in the other two tabs.</p>
         </div>
       </div>
     </div>
@@ -226,14 +284,15 @@
         <button class="tbtn" id="btnPlaySel"><svg><use href="#i-play"/></svg>Play section</button>
         <button class="tbtn" id="btnPlayResult"><svg><use href="#i-play"/></svg>Preview result</button>
         <button class="tbtn" id="btnSelAll">Select all</button>
+        <button class="tbtn" id="btnSecsToMix" title="Put the result into Edit &amp; mix, each part as a piece of its own, to layer and blend them there"><svg><use href="#i-layers"/></svg>Send to mix</button>
       </div>
       <p class="hint pick" id="songPick" hidden>The songs from <b>Split into songs</b> show as dashed lines. <b>Click a song's name</b> at the top of the waveform to add the whole song; songs play in the order you click them.</p>
       <p class="hint">Drag across the waveform to mark a part. <b>Shift+drag</b> or <b>Add section</b> marks more. With <b>Keep &amp; combine</b>, the parts are joined into one file in the order of the list: drag a row by its dotted handle, or use the arrows, to change it. Drag the amber edges to adjust a part.</p>
     </div>
 
-    <!-- sound (both modes): takes the place of Find songs or Sections while its tab is open -->
+    <!-- sound: takes the place of Find songs or Sections while its tab is open, and is always there in Edit & mix -->
     <div class="panel sound" id="soundPanel" data-showing="vol">
-      <div class="ptabs" role="tablist" aria-label="Panel">
+      <div class="ptabs rec-only" role="tablist" aria-label="Panel">
         <button role="tab" data-ptab="main" aria-selected="false" id="ptabMain">Find songs</button>
         <button role="tab" data-ptab="sound" class="on" aria-selected="true"><svg><use href="#i-sound"/></svg>Sound</button>
       </div>
@@ -260,11 +319,14 @@
               <div><label for="sndIn">Fade in</label><select id="sndIn" title="Starts quiet and rises over this long"></select></div>
               <div><label for="sndOut">Fade out</label><select id="sndOut" title="Sinks to silence over this long at the end"></select></div>
             </div>
+            <p class="hint mix-only" id="sndFadeHint"></p>
           </div>
           <div class="sndpage" data-page="tone" hidden>
             <div class="srow"><label for="sndBass">Bass</label><input id="sndBass" type="range" min="-12" max="12" step="1" value="0" title="Low notes and drums. Double-click to put it back to 0"><output for="sndBass"></output></div>
             <div class="srow"><label for="sndMid">Middle</label><input id="sndMid" type="range" min="-12" max="12" step="1" value="0" title="Voices and most instruments. Double-click to put it back to 0"><output for="sndMid"></output></div>
             <div class="srow"><label for="sndHigh">Treble</label><input id="sndHigh" type="range" min="-12" max="12" step="1" value="0" title="Cymbals and brightness. Double-click to put it back to 0"><output for="sndHigh"></output></div>
+            <div class="srow"><label for="sndDrums">Drums</label><input id="sndDrums" type="range" min="-12" max="12" step="1" value="0" title="Lifts or lowers the drums and other sudden hits, and leaves the rest mostly alone. Double-click to put it back to 0"><output for="sndDrums"></output></div>
+            <div class="srow"><label for="sndBline">Bass line</label><input id="sndBline" type="range" min="-12" max="12" step="1" value="0" title="Lifts or lowers the bass notes, and leaves the kick drum mostly alone. Double-click to put it back to 0"><output for="sndBline"></output></div>
             <div class="srow pick"><label for="sndTone">Preset</label><select id="sndTone"></select></div>
           </div>
           <div class="sndpage" data-page="speed" hidden>
@@ -274,19 +336,22 @@
           </div>
           <div class="sndpage" data-page="clean" hidden>
             <div class="srow"><label for="sndNr">Noise</label><input id="sndNr" type="range" min="0" max="100" step="5" value="0" title="How strongly steady noise is turned down. Double-click to switch it off"><output for="sndNr"></output></div>
-            <p class="hint"><span id="sndNrHint"></span> <button class="linkbtn" id="sndMark"></button></p>
+            <p class="hint"><span id="sndNrHint"></span> <button class="linkbtn rec-only" id="sndMark"></button></p>
             <div class="field two">
               <div><label for="sndHum">Hum</label><select id="sndHum" title="The low buzz that mains power leaves in recordings">
                 <option value="0">Leave it</option><option value="60">60 Hz (Americas)</option><option value="50">50 Hz (elsewhere)</option><option value="mix" hidden>Mixed</option></select></div>
-              <div><label for="sndSil">Shorten silences</label><select id="sndSil" title="Cuts long silences down to a short pause">
+              <div class="rec-only"><label for="sndSil">Shorten silences</label><select id="sndSil" title="Cuts long silences down to a short pause">
                 <option value="0">Off</option><option value="0.5">Over 0.5 s</option><option value="1">Over 1 s</option><option value="2">Over 2 s</option><option value="3">Over 3 s</option><option value="5">Over 5 s</option><option value="mix" hidden>Mixed</option></select></div>
             </div>
             <p class="hint" id="sndSilHint"></p>
+            <button class="tbtn split-only" id="btnTrimQuiet" title="Trim silence only at the outer edges of checked songs or the selected song">Trim silent edges</button>
           </div>
         </div>
         <div class="sndcol sndwhole">
           <h2 class="trim-only">Whole result</h2>
           <label class="check"><input type="checkbox" id="sndMatch"><span><b>Match volume</b><br><span id="sndMatchHint">Makes every song equally loud.</span></span></label>
+          <div class="srow pick mix-only"><label for="mixSoft">Blend layers over</label><select id="mixSoft" title="How long a piece takes to rise from silence when it comes in over another track, and to sink away under one. A piece's own fades replace this">
+            <option value="0">Not at all</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option><option value="12">12 s</option></select></div>
           <div class="field trim-only" id="sndXfWrap">
             <label for="sndXf">Crossfade between parts</label>
             <select id="sndXf" title="The end of each part blends into the start of the next"></select>
@@ -296,15 +361,20 @@
       </div>
     </div>
 
-    <!-- export (both modes) -->
-    <div class="panel export">
-     <div class="pscroll">
-      <h2>Export</h2>
+  </section>
+
+  <dialog class="dlg" id="dlgExport" aria-labelledby="exportHeading">
+    <div class="export-settings">
+      <div class="h2row">
+        <h3 id="exportHeading">Export audio</h3>
+        <button class="linkbtn" id="btnPresets">Presets…</button>
+        <button class="ibtn sm" id="closeExport" aria-label="Close export settings" title="Close (Esc)"><svg><use href="#i-x"/></svg></button>
+      </div>
+      <div class="field"><label for="tagAlbum" id="tagAlbumLbl">Album</label><input id="tagAlbum" spellcheck="false" autofocus></div>
       <div class="field two">
         <div><label for="tagArtist">Artist</label><input id="tagArtist" spellcheck="false"></div>
         <div><label for="tagYear">Year</label><input id="tagYear" spellcheck="false" inputmode="numeric" maxlength="4"></div>
       </div>
-      <div class="field"><label for="tagAlbum" id="tagAlbumLbl">Album</label><input id="tagAlbum" spellcheck="false"></div>
       <div class="field two">
         <div>
           <label for="optFormat">Format</label>
@@ -330,22 +400,20 @@
           </select>
         </div>
       </div>
-     </div>
-     <!-- always on screen, even when the panel is short or the panels are stacked -->
-     <div class="pfoot">
       <div class="dest" id="dest">
         <span class="lbl">Save to</span>
         <span class="path" id="destPath">Your Downloads folder</span>
         <button class="linkbtn" id="destChange" hidden>Change…</button>
+        <button class="linkbtn" id="btnOpenFolder" hidden title="Show the saved songs in File Explorer"><svg><use href="#i-folder"/></svg>Open folder</button>
       </div>
-      <div class="exportrow">
-        <button class="tbtn primary wide" id="btnExport"><svg><use href="#i-export"/></svg><span id="exportLabel">Export</span></button>
-        <button class="tbtn" id="btnOpenFolder" hidden title="Show the saved songs in File Explorer"><svg><use href="#i-folder"/></svg><span>Open folder</span></button>
-      </div>
-      <p class="note" id="exportNote"></p>
-     </div>
+      <p class="note mix-only" id="mixNote"></p>
+      <p class="note" id="exportNote" role="status"></p>
     </div>
-  </section>
+    <div class="exportrow">
+      <div id="exportSummary"></div>
+      <button class="tbtn primary" id="btnExport"><svg><use href="#i-export"/></svg><span id="exportLabel">Export</span></button>
+    </div>
+  </dialog>
 
   <!-- ===================================================== status bar -->
   <footer class="statusbar">
@@ -353,13 +421,33 @@
     <span class="sprog" id="statusProg" hidden><i></i></span>
     <span class="spacer"></span>
     <span class="tip" id="statusTip">Scroll to zoom · Shift+scroll to move · Space to play</span>
+    <span id="saveState" class="helper" role="status" hidden></span>
     <span class="helper" id="statusHelper"></span>
   </footer>
 </div>
 
+<div class="menu ctx" id="mixMenu" role="menu" hidden></div>
 <input type="file" id="fileInput" accept="audio/*,video/*,.m4a,.flac,.opus,.mkv,.webm,.ogg,.mp3,.wav,.aac" hidden>
+<input type="file" id="mixInput" accept="audio/*,video/*,.m4a,.flac,.opus,.mkv,.webm,.ogg,.mp3,.wav,.aac" multiple hidden>
 
 <!-- ========================================================== dialogs -->
+<dialog id="dlgTime" class="dlg">
+  <form id="timeForm">
+    <h3>Jump to time</h3>
+    <label for="jumpTime" id="timeHint">Enter seconds or h:mm:ss.sss</label>
+    <input id="jumpTime" class="time" required autocomplete="off" spellcheck="false">
+    <div class="dlgbtns"><button type="button" class="tbtn" id="closeTime">Cancel</button><button class="tbtn primary">Go</button></div>
+  </form>
+</dialog>
+<dialog id="dlgPresets" class="dlg">
+  <form id="presetForm">
+    <h3>Export presets</h3>
+    <div id="presetList"></div>
+    <label for="presetName" id="presetHint">Save these settings</label>
+    <input id="presetName" maxlength="48" required placeholder="Preset name" autocomplete="off">
+    <div class="dlgbtns"><button type="button" class="tbtn" id="closePresets">Close</button><button class="tbtn primary">Save preset</button></div>
+  </form>
+</dialog>
 <dialog id="dlgTracklist" class="dlg">
   <form method="dialog">
     <h3>Paste a track list</h3>
@@ -395,6 +483,9 @@
     <h3>Keyboard shortcuts</h3>
     <div class="keys">
       <div><kbd>Space</kbd><span>Play / pause from the playhead</span></div>
+      <div><kbd>G</kbd><span>Jump to time</span></div>
+      <div><kbd>L</kbd><span>Loop selection / stop looping</span></div>
+      <div><kbd>B</kbd><span>Compare original and edited sound</span></div>
       <div><kbd>Enter</kbd><span>Play the selected song from its start</span></div>
       <div><kbd>Home</kbd> <kbd>End</kbd><span>Jump to start / end</span></div>
       <div><kbd>←</kbd> <kbd>→</kbd><span>Move the playhead 1 s (Shift: 10 s)</span></div>
@@ -410,10 +501,25 @@
       <div><kbd>Z</kbd> <kbd>F</kbd><span>Zoom to song / show everything</span></div>
       <div><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd><span>Undo / redo</span></div>
       <div><kbd>Ctrl+O</kbd><span>Open a file</span></div>
-      <div><kbd>Ctrl+E</kbd><span>Export</span></div>
+      <div><kbd>Ctrl+E</kbd><span>Open export settings</span></div>
       <div><kbd>Scroll</kbd><span>Zoom the waveform at the mouse</span></div>
       <div><kbd>Shift+Scroll</kbd><span>Move along the waveform</span></div>
       <div><kbd>Shift+Drag</kbd><span>Mark a new song over a gap / add a section</span></div>
+    </div>
+    <h4>In Edit &amp; mix</h4>
+    <div class="keys">
+      <div><kbd>S</kbd><span>Split the piece at the playhead</span></div>
+      <div><kbd>J</kbd><span>Smoother join; again for the next best</span></div>
+      <div><kbd>[</kbd> <kbd>]</kbd><span>Start / end the piece at the playhead</span></div>
+      <div><kbd>Delete</kbd><span>Delete the pieces or the marked stretch</span></div>
+      <div><kbd>Ctrl+X</kbd> <kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd><span>Cut, copy, paste</span></div>
+      <div><kbd>Ctrl+D</kbd><span>Duplicate</span></div>
+      <div><kbd>,</kbd> <kbd>.</kbd><span>Move a piece 10 ms (Shift: 100 ms)</span></div>
+      <div><kbd>Enter</kbd><span>Play from the piece, or the marked stretch</span></div>
+      <div><kbd>Ctrl+Click</kbd> <kbd>Ctrl+A</kbd><span>Select several / all</span></div>
+      <div><kbd>Shift+Drag</kbd><span>Mark a stretch of a track</span></div>
+      <div><kbd>Alt+Drag</kbd><span>Place freely, without snapping</span></div>
+      <div><kbd>Alt+Scroll</kbd><span>Scroll up and down the tracks</span></div>
     </div>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
   </form>
@@ -435,8 +541,8 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 2.4</h3>
-    <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, adjust how they sound, and export each song as its own tagged file.</p>
+    <h3>Trim Bench 3.0</h3>
+    <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, adjust how they sound, and export each song as its own tagged file. Or layer songs in Edit &amp; mix and blend them into one.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
   </form>
@@ -450,6 +556,8 @@
 <script src="encode.js"></script>
 <script src="formats.js"></script>
 <script src="dsp.js"></script>
+<script src="mix.js"></script>
+<script src="mixview.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

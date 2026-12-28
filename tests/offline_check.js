@@ -15,10 +15,12 @@ const browsers = [
 const exe = browsers.find((p) => fs.existsSync(p));
 if (!exe) { console.error("No Edge or Chrome found"); process.exit(2); }
 
-const page = pathToFileURL(path.join(__dirname, "offline_check.html")).href;
+const ui = process.argv.includes("--ui");
+const page = pathToFileURL(path.join(__dirname, ui ? "../app/index.html" : "offline_check.html")).href;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "tb-check-"));
 const port = 9300 + Math.floor(Math.random() * 600);
-const proc = spawn(exe, ["--headless=new", "--disable-gpu", "--no-first-run", `--user-data-dir=${profile}`,
+// without the third option Edge can start itself again and stay open, hidden, after the check
+const proc = spawn(exe, ["--headless=new", "--disable-gpu", "--mute-audio", "--edge-skip-compat-layer-relaunch", "--no-first-run", `--user-data-dir=${profile}`,
   `--remote-debugging-port=${port}`, page], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -37,7 +39,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let id = 0;
   const pending = new Map();
   ws.onmessage = (m) => { const d = JSON.parse(m.data); if (pending.has(d.id)) { pending.get(d.id)(d.result); pending.delete(d.id); } };
-  const evaluate = (expression) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, returnByValue: true } })); });
+  const call = (method, params) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+  const evaluate = (expression) => call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+  if (ui) {
+    try { await require("./ui_check.js")(call, evaluate); }
+    finally { ws.close(); }
+    return;
+  }
   let title = "";
   for (let i = 0; i < 240 && title !== "done"; i++) { await sleep(500); title = (await evaluate("document.title")).result.value; }
   const out = (await evaluate("document.getElementById('out').textContent")).result.value;
@@ -46,7 +54,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const r = JSON.parse(title === "done" ? out : "{}");
   const pass = r.lamejs && r.mp3Worker && r.mp3WorkerBytes > 1000 && r.decodeRate === 48000 && r.indexedDB === true && r.demoSongsFound === 5 && !r.error &&
     r.soundWorker && r.soundSamples === 0 && Math.abs(r.matchedLufs + 14) < 0.5 && r.effectsLength === 0 && r.effectsDifference === 0 && r.flacWorker && r.flacWrongSamples === 0 &&
-    (!r.m4a || (r.m4aLengthOff === 0 && r.m4aErrorDb < -15 && r.m4aFrom32k === 48000));
+    (!r.m4a || (r.m4aLengthOff === 0 && r.m4aErrorDb < -15 && r.m4aFrom32k === 48000)) &&
+    r.mixLength === 0 && r.mixDifference === 0 && r.mixPeak > 0.3 && Math.abs(r.beatsPerMinute - 96) < 0.6 && r.beatsAgree;
   console.log(pass ? "PASS  offline mode" : "FAIL  offline mode");
   process.exitCode = pass ? 0 : 1;
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => {

@@ -314,11 +314,30 @@
       while (pb >= 0 && bars[pb] >= f - G) pb--;
       const prevBar = pb >= 0 ? bars[pb] : 0;
       let m = near;
+      // Near the edge of a breakdown, both adjacent windows can include some
+      // of it. Also try the next full window away, staying inside known gaps.
+      const outer = f - 2 * K >= prevBar && f + 2 * K <= nextBar;
+      let outerMin = Infinity;
       for (let o = K; o <= 7 * K; o += K) {
-        if (f + o + K <= nextBar) { const d = dist(f - K, f - G, f + o, f + o + K); if (d >= 0 && d < m) m = d; }
-        if (f - o - K >= prevBar) { const d = dist(f - o - K, f - o, f + G, f + K); if (d >= 0 && d < m) m = d; }
+        if (f + o + K <= nextBar) {
+          const d = dist(f - K, f - G, f + o, f + o + K);
+          if (d >= 0 && d < m) m = d;
+          if (outer) {
+            const far = dist(f - 2 * K, f - K, f + o, f + o + K);
+            if (far >= 0 && far < outerMin) outerMin = far;
+          }
+        }
+        if (f - o - K >= prevBar) {
+          const d = dist(f - o - K, f - o, f + G, f + K);
+          if (d >= 0 && d < m) m = d;
+          if (outer && o > K) {
+            const far = dist(f - o - K, f - o, f + K, f + 2 * K);
+            if (far >= 0 && far < outerMin) outerMin = far;
+          }
+        }
       }
-      nov[f] = m;
+      // Only a much closer match should move a peak away from a real crossfade.
+      nov[f] = outerMin < m * 0.5 ? outerMin : m;
     }
     // Typical within-song novelty, measured away from the clear gaps, sets the scale.
     const away = [];

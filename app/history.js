@@ -1,6 +1,7 @@
 /* Trim Bench — local storage for the History list (IndexedDB, on this computer only).
-   projects: one record per recording you've worked on (cuts, titles, tags, settings)
-   audio:    the original audio file, so a recording can be reopened without the source
+   projects: one record per recording or mix you've worked on (cuts, titles, tags, settings)
+   audio:    the original audio files, so they can be reopened without the source. A recording's audio has the
+             recording's own id. A mix lists the audio it uses (recs[].aid), which other entries may use too.
    kv:       small settings (e.g. the remembered export folder) */
 (function (root) {
   "use strict";
@@ -38,6 +39,17 @@
     });
   }
 
+  // Deletes audio that no entry uses any more. use: audio that's in use right now, whether or not an entry says so
+  const DAY = 864e5;
+  async function sweep(use = []) {
+    const need = new Set(use);
+    for (const p of await api.list()) { need.add(p.id); for (const r of p.recs || []) if (r.aid) need.add(r.aid); }
+    for (const id of (await run("audio", "readonly", (s) => s.getAllKeys())) || []) {
+      // Something newer may belong to another window that hasn't saved its entry yet. Ids start with the time (see newId).
+      if (!need.has(id) && Date.now() - parseInt(String(id).slice(0, 8), 36) > DAY) await run("audio", "readwrite", (s) => s.delete(id));
+    }
+  }
+
   const api = {
     kvGet: (k) => run("kv", "readonly", (s) => s.get(k)),
     kvSet: (k, v) => run("kv", "readwrite", (s) => s.put(v, k)),
@@ -49,18 +61,22 @@
       const all = (await run("projects", "readonly", (s) => s.getAll())) || [];
       return all.sort((a, b) => (b.updated || 0) - (a.updated || 0));
     },
+    // the audio goes too, unless another entry uses it
     async remove(id) {
+      const rec = await api.get(id), mine = [id, ...((rec && rec.recs) || []).map((r) => r.aid).filter(Boolean)];
       await run("projects", "readwrite", (s) => s.delete(id));
-      await run("audio", "readwrite", (s) => s.delete(id));
+      const rest = await api.list(), used = new Set(rest.flatMap((p) => [p.id, ...(p.recs || []).map((r) => r.aid)]));
+      for (const a of mine) if (!used.has(a)) await run("audio", "readwrite", (s) => s.delete(a));
     },
     async clear() {
       await run("projects", "readwrite", (s) => s.clear());
       await run("audio", "readwrite", (s) => s.clear());
     },
-    // keep the newest MAX_PROJECTS recordings
-    async prune(keepId) {
+    // Keeps the newest MAX_PROJECTS entries, those that are open (ids), and the audio they use.
+    async prune(open, use) {
       const all = await api.list();
-      for (const rec of all.slice(MAX_PROJECTS)) if (rec.id !== keepId) await api.remove(rec.id);
+      for (const rec of all.slice(MAX_PROJECTS)) if (!open.includes(rec.id)) await api.remove(rec.id);
+      await sweep(use);
     },
     newId: () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
     MAX_PROJECTS,

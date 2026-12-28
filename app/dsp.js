@@ -1,5 +1,6 @@
-/* Trim Bench — sound engine: noise cleanup, speed, pitch, tone, volume, loudness matching, fades, crossfades and a limiter.
-   Preview and export both run through Engine, so what you hear is what gets saved.
+/* Trim Bench — sound engine: noise cleanup, drums and bass line, speed, pitch, tone, volume, loudness matching, fades,
+   crossfades, layers and a limiter, plus finding the beat.
+   Preview and export both run through Engine (or Mixer, for layers), so what you hear is what gets saved.
    Audio goes through in pieces of any size, so long recordings never have to be in memory at once.
 
    The factory below is self-contained: it runs in the page (window.TBDsp), in Node for tests
@@ -13,6 +14,8 @@
   //   host.engine(cfg) -> { begin(piece), push(channels), finish(), close() }
   //   host.meter(sampleRate, channelCount, effects?) -> { push(channels), result(), close() }
   //   host.noise(sampleRate) -> the same, learning what the noise sounds like
+  //   host.beats(sampleRate) -> the same, finding the beat
+  //   host.mixer(cfg) -> { begin(k, piece), push(k, channels), take(to), finish(), close() }, for pieces in layers
   // push() takes ownership of the arrays it is given.
   function pageHost() {
     const local = (m) => ({ push: async (c) => m.push(c), result: async () => m.result(), close() {} });
@@ -24,6 +27,11 @@
       },
       meter: (sr, nch, fx) => local(new api.Meter(sr, nch, fx)),
       noise: (sr) => local(new api.Noise(sr)),
+      beats: (sr) => local(new api.Beats(sr)),
+      mixer(cfg) {
+        const m = new api.Mixer(cfg);
+        return { begin: async (k, p) => m.begin(k, p), push: async (k, c) => m.push(k, c), take: async (to) => m.take(to), finish: async () => m.finish(), close() {} };
+      },
       terminate() {},
     };
   }
@@ -38,6 +46,8 @@ self.onmessage = (ev) => {
     else if (op === "engine") objs.set(id, new D.Engine(args[0]));
     else if (op === "meter") objs.set(id, new D.Meter(...args));
     else if (op === "noise") objs.set(id, new D.Noise(...args));
+    else if (op === "beats") objs.set(id, new D.Beats(...args));
+    else if (op === "mixer") objs.set(id, new D.Mixer(args[0]));
     else if (op === "close") objs.delete(id);
     else out = objs.get(id)[op](...args);
     const move = Array.isArray(out) ? out.filter((x) => x && x.buffer).map((x) => x.buffer) : [];
@@ -66,20 +76,24 @@ self.onmessage = (ev) => {
       };
       const timer = setTimeout(() => { w.terminate(); fail("timed out"); }, 15000);
       w.onerror = (ev) => { clearTimeout(timer); fail(ev.message || "the sound engine stopped"); };
+      const buffers = (c) => c.map((x) => x.buffer);
       const proxy = (kind, args) => {
         const id = ++objId;
         call(kind, id, args).catch(() => {}); // a real failure shows up on the next call
-        return {
+        const own = kind === "mixer" ? {
+          begin: (k, p) => call("begin", id, [k, p]),
+          push: (k, c) => call("push", id, [k, c], buffers(c)),
+          take: (to) => call("take", id, [to]),
+        } : {
           begin: (p) => call("begin", id, [p]),
-          push: (c) => call("push", id, [c], c.map((x) => x.buffer)),
-          finish: () => call("finish", id, []),
+          push: (c) => call("push", id, [c], buffers(c)),
           result: () => call("result", id, []),
-          close() { call("close", id, []).catch(() => {}); },
         };
+        return { ...own, finish: () => call("finish", id, []), close() { call("close", id, []).catch(() => {}); } };
       };
       call("ping", 0, []).then(() => {
         clearTimeout(timer);
-        resolve({ worker: true, engine: (cfg) => proxy("engine", [cfg]), meter: (sr, nch, fx) => proxy("meter", [sr, nch, fx]), noise: (sr) => proxy("noise", [sr]), terminate() { w.terminate(); fail("cancelled"); } });
+        resolve({ worker: true, engine: (cfg) => proxy("engine", [cfg]), meter: (sr, nch, fx) => proxy("meter", [sr, nch, fx]), noise: (sr) => proxy("noise", [sr]), beats: (sr) => proxy("beats", [sr]), mixer: (cfg) => proxy("mixer", [cfg]), terminate() { w.terminate(); fail("cancelled"); } });
       }, () => { clearTimeout(timer); resolve(null); });
     });
   }
@@ -100,6 +114,63 @@ self.onmessage = (ev) => {
     const c = new Float32Array(n);
     for (let k = 0; k < n; k++) c[k] = 0.5 - 0.5 * Math.cos((Math.PI * k) / n);
     return c;
+  }
+
+  /* -------------------------------------------- volume points and blending */
+  // The volume line across a piece: points { t, v } in order of t. v is a height from 0 (silence) to 1, and 0.7 changes
+  // nothing. Between points it moves evenly along that scale, so a ride down to silence sounds even all the way.
+  const FLAT = 0.7;
+  const lineGain = (v) => { const u = v / FLAT; return u * u * u * u; };
+  const lineHeight = (db) => FLAT * Math.pow(10, db / 80);
+  function lineAt(line, t) {
+    let i = 0;
+    while (i < line.length && line[i].t <= t) i++;
+    const p = line[i - 1], q = line[i];
+    return p && q ? p.v + (q.v - p.v) * ((t - p.t) / (q.t - p.t)) : p ? p.v : q ? q.v : FLAT;
+  }
+  // multiply samples [a, b) of a piece by the line across it
+  function rideLine(ch, a, b, line) {
+    let i = 0;
+    for (let s = a; s < b;) {
+      while (i < line.length && line[i].t <= s) i++;
+      const p = line[i - 1], q = line[i], e = q ? Math.min(b, Math.ceil(q.t)) : b;
+      if (p && q && p.v !== q.v) for (; s < e; s++) { const g = lineGain(p.v + (q.v - p.v) * ((s - p.t) / (q.t - p.t))); for (const x of ch) x[s - a] *= g; }
+      else {
+        const v = p ? p.v : q.v, g = lineGain(v);
+        if (v !== FLAT) for (const x of ch) for (let k = s; k < e; k++) x[k - a] *= g;
+        s = e;
+      }
+    }
+  }
+
+  // Two pieces blending into each other: how loud the one coming in is, x (0 to 1) of the way through. The one going
+  // out is the same, mirrored. The same sound on both sides adds up to more than two different ones, so the curve
+  // allows for how alike they are (see Likeness) and the level holds steady.
+  function blendGain(x, like) {
+    const u = 0.5 - 0.5 * Math.cos(Math.PI * x), d = 1 - u;
+    return u / Math.sqrt(u * u + d * d + 2 * like * u * d);
+  }
+  // Compares two stretches sample by sample: 1 is the same sound, 0 nothing in common, below 0 they cancel each other.
+  class Likeness {
+    constructor() { this.ab = this.aa = this.bb = 0; }
+    push(a, b) { a.forEach((x, c) => { const y = b[c]; for (let i = 0, n = Math.min(x.length, y.length); i < n; i++) { this.ab += x[i] * y[i]; this.aa += x[i] * x[i]; this.bb += y[i] * y[i]; } }); }
+    result() { const m = this.aa * this.bb; return m > 1e-20 ? clamp(this.ab / Math.sqrt(m), -0.5, 1) : 0; }
+  }
+  // How far to shift b so it lines up with a best: { shift, like }. b starts `max` samples earlier and ends `max` later.
+  function lineUp(a, b, max) {
+    const n = a[0].length, x = new Float64Array(n), y = new Float64Array(n + 2 * max);
+    for (const c of a) for (let i = 0; i < n; i++) x[i] += c[i];
+    for (const c of b) for (let i = 0; i < y.length; i++) y[i] += c[i];
+    let xx = 1e-9, yy = 1e-9, best = { shift: 0, like: -1 };
+    for (let i = 0; i < n; i++) { xx += x[i] * x[i]; yy += y[i] * y[i]; }
+    for (let s = 0; s <= 2 * max; s++) {
+      let xy = 0;
+      for (let i = 0; i < n; i++) xy += x[i] * y[s + i];
+      const like = xy / Math.sqrt(xx * Math.max(yy, 1e-9));
+      if (like > best.like) best = { shift: s - max, like };
+      yy += y[s + n] * y[s + n] - y[s] * y[s] || 0;
+    }
+    return best;
   }
 
   /* ------------------------------------------------------------- limiter */
@@ -400,13 +471,17 @@ self.onmessage = (ev) => {
     if (v > old) { const e = o + MED - 1; while (i < e && w[i + 1] < v) { w[i] = w[i + 1]; i++; } } else while (i > o && w[i - 1] > v) { w[i] = w[i - 1]; i--; }
     w[i] = v;
   }
-  // Keeps what holds steady over time (notes) and drops what comes in short bursts (drums), by comparing
-  // each point's power with its neighbours in time and in frequency.
-  function noteKeeper(sr, start, total) {
-    const N = frameSize(sr, NOISE_SEC), K = N / 2 + 1, near = new Float32Array(K * MED), mags = Array.from({ length: MED }, () => new Float32Array(K));
+  // Tells notes from drums, by comparing each point's power with its neighbours in time and in frequency.
+  // weigh(at, held, spread, g) sets how much of each frequency to keep (g) in one moment. All are per frequency:
+  //   at(j)  power in that moment, or j moments later (from -HALF to HALF)
+  //   held   what stays there over time: high for notes, low for drums
+  //   spread what's next to it in pitch: low for notes, high for drums
+  function weighed(N, start, total, weigh) {
+    const K = N / 2 + 1, near = new Float32Array(K * MED), mags = Array.from({ length: MED }, () => new Float32Array(K));
     const specs = Array.from({ length: HALF + 1 }, () => ({ re: new Float64Array(N), im: new Float64Array(N) })), fw = new Float32Array(MED);
-    const lowA = 100 * N / sr, lowB = 200 * N / sr;
+    const held = new Float32Array(K), spread = new Float32Array(K), g = new Float64Array(K);
     let f = 0;
+    const moment = (j) => mags[(f - 1 - HALF + j + 2 * MED) % MED];
     return new Spectral(N, start, total, (re, im) => {
       const mag = mags[f % MED], s = specs[f % (HALF + 1)];
       for (let k = 0; k < K; k++) {
@@ -417,21 +492,71 @@ self.onmessage = (ev) => {
       s.re.set(re); s.im.set(im);
       f++;
       if (f <= HALF) return null;
-      const mid = mags[(f - 1 - HALF) % MED], d = specs[f % (HALF + 1)], at = (k) => mid[k < 0 ? -k : k >= K ? 2 * K - 2 - k : k];
+      const mid = moment(0), d = specs[f % (HALF + 1)], at = (k) => mid[k < 0 ? -k : k >= K ? 2 * K - 2 - k : k];
       for (let i = 0; i < MED; i++) fw[i] = at(i - HALF);
       fw.sort();
       for (let k = 0; k < K; k++) {
         if (k) swapSorted(fw, 0, at(k - HALF - 1), at(k + HALF));
-        const h = near[k * MED + HALF], p = fw[HALF], low = clamp((lowB - k) / (lowB - lowA), 0, 1); // bass always counts as notes
-        // when in doubt it's a note: chords with notes close together look a little like drums
-        const q = p * p / 16;
-        let m = (h * h + 1e-30) / (h * h + q + 1e-30);
-        m += (1 - m) * low;
+        held[k] = near[k * MED + HALF]; spread[k] = fw[HALF];
+      }
+      weigh(moment, held, spread, g);
+      for (let k = 0; k < K; k++) {
+        const m = g[k];
         d.re[k] *= m; d.im[k] *= m;
         if (k && k < N / 2) { d.re[N - k] *= m; d.im[N - k] *= m; }
       }
       return d;
     }, HALF);
+  }
+  // keeps the notes and drops the drums
+  function noteKeeper(sr, start, total) {
+    const N = frameSize(sr, NOISE_SEC), lowA = 100 * N / sr, lowB = 200 * N / sr;
+    return weighed(N, start, total, (at, held, spread, g) => {
+      for (let k = 0; k < g.length; k++) {
+        const h = held[k], p = spread[k], low = clamp((lowB - k) / (lowB - lowA), 0, 1); // bass always counts as notes
+        // when in doubt it's a note: chords with notes close together look a little like drums
+        const q = p * p / 16, m = (h * h + 1e-30) / (h * h + q + 1e-30);
+        g[k] = m + (1 - m) * low;
+      }
+    });
+  }
+
+  // Lifts (or lowers) the drums and the bass line, each by its own number of dB. Neither can be told apart cleanly,
+  // so a little of everything else moves along.
+  const LIFT_SEC = 0.085; // longer frames, to keep low notes apart
+  function lifter(sr, start, total, drums, bline) {
+    const N = frameSize(sr, LIFT_SEC), K = N / 2 + 1, hz = sr / N, up = dbToGain(drums) - 1, low = dbToGain(bline) - 1;
+    const ramp = (a, b) => Float64Array.from({ length: K }, (_, k) => 0.5 - 0.5 * Math.cos(Math.PI * clamp((k * hz - a) / (b - a), 0, 1)));
+    const high = ramp(150, 300), bass = ramp(200, 130), k0 = Math.max(1, Math.round(35 / hz)), k1 = Math.max(k0, Math.round(117 / hz)), k2 = Math.max(k1, Math.round(164 / hz));
+    const near = new Float64Array(13), kicks = new Float64Array(7); // how much of a kick there was in the last few moments
+    let n = 0;
+    return weighed(N, start, total, (at, held, spread, g) => {
+      const x = at(0);
+      let ease = 0;
+      if (low) {
+        // A kick is a sudden jump in the lowest notes that sweeps across many of them at once; a plucked note stays
+        // narrow. The bass line eases off until the kick has died away.
+        const deep = (j) => { const p = at(j); let s = 1e-9; for (let k = k0; k <= k1; k++) s += p[k]; return s; };
+        for (let j = 0; j < 13; j++) near[j] = deep(j - 6);
+        const now = near[6];
+        near.sort();
+        let a = 1e-12, b = 1e-24;
+        for (let k = k0; k <= k2; k++) { const r = Math.max(0, Math.sqrt(x[k]) - Math.sqrt(held[k])), q = r * r; a += q; b += q * q; }
+        kicks[n++ % kicks.length] = clamp((10 * Math.log10(now / near[6]) - 1.5) / 3.5, 0, 1) * clamp(a * a / b - 3, 0, 1);
+        for (const v of kicks) ease = Math.max(ease, v);
+      }
+      for (let k = 0; k < K; k++) {
+        let m = 1;
+        if (up) {
+          // Drums come suddenly and spread over many pitches. Low down a kick looks like a note, so there only
+          // suddenness counts.
+          const h = held[k], p = spread[k], r = Math.max(0, Math.sqrt(x[k]) - Math.sqrt(h)), q = r * r;
+          m += up * (high[k] * p / (p + h + 1e-12) + (1 - high[k]) * q / (q + h + 1e-12));
+        }
+        if (low) m += low * bass[k] * (1 - ease);
+        g[k] = Math.max(0, m);
+      }
+    });
   }
 
   // Changes the length of audio without changing its pitch. `rate`: samples of input per sample of output.
@@ -654,14 +779,21 @@ self.onmessage = (ev) => {
   function notch(sr, f) { const w = 2 * Math.PI * f / sr, al = Math.tan(Math.PI * 3 / sr), a0 = 1 + al, c = -2 * Math.cos(w) / a0; return [1 / a0, c, 1 / a0, c, (1 - al) / a0]; }
 
   /* --------------------------------------------------------- all of them */
-  // cfg: { nr 0..100, noise (from Noise), hum Hz, speed, pitch (semitones), bass, mid, high (dB) }, all optional
-  const hasFilters = (c) => !!(c && ((c.nr && c.noise) || c.hum || c.bass || c.mid || c.high));
+  // cfg: { nr 0..100, noise (from Noise), hum Hz, drums, bline (dB), speed, pitch (semitones), bass, mid, high (dB) }, all optional
+  const hasFilters = (c) => !!(c && ((c.nr && c.noise) || c.hum || c.drums || c.bline || c.bass || c.mid || c.high));
+  // the settings of a song, section or piece that need effects, as such a cfg, or null
+  const EFFECTS = ["nr", "hum", "drums", "bline", "speed", "pitch", "bass", "mid", "high"];
+  function effects(fx) {
+    const o = {};
+    for (const k of EFFECTS) if (fx && fx[k] && !(k === "speed" && fx[k] === 1)) o[k] = fx[k];
+    return Object.keys(o).length ? o : null;
+  }
   const hasSpeed = (c) => !!(c && ((c.speed || 1) !== 1 || c.pitch));
   const outSamples = (n, c) => (c && c.speed && c.speed !== 1 ? Math.max(1, Math.round(n / c.speed)) : n);
   // Which input to start from to get the output at `off` right: the effects need a moment to settle first.
   function chainFrom(cfg, sr, off) {
     if (!off) return 0;
-    const warm = (cfg.nr && cfg.noise ? 1.5 : 0) + (cfg.hum ? 0.7 : 0) + (hasSpeed(cfg) ? 0.6 : 0) + 0.2;
+    const warm = (cfg.nr && cfg.noise ? 1.5 : 0) + (cfg.hum ? 0.7 : 0) + (cfg.drums || cfg.bline ? 0.7 : 0) + (hasSpeed(cfg) ? 0.6 : 0) + 0.2;
     return Math.max(0, Math.floor((off * (cfg.speed || 1) - warm * sr) / 4096) * 4096);
   }
   class Chain {
@@ -677,6 +809,7 @@ self.onmessage = (ev) => {
         const one = [];
         if (cfg.nr && cfg.noise) one.push(denoiser(sr, from, n, cfg.noise, cfg.nr / 100));
         if (cfg.hum) { const f = []; for (let k = 1; k <= 10 && cfg.hum * k < sr * 0.45; k++) f.push(notch(sr, cfg.hum * k)); one.push(this.filters(f)); }
+        if (cfg.drums || cfg.bline) one.push(lifter(sr, from, n, cfg.drums || 0, cfg.bline || 0));
         if (sp) one.push(new SpeedPitch(sr, from, n, outN, speed, cfg.pitch || 0));
         const tone = ["bass", "mid", "high"].filter((k) => cfg[k]).map((k) => toneFilter(k, sr, TONE[k] * move, cfg[k]));
         if (tone.length) one.push(this.filters(tone));
@@ -709,11 +842,14 @@ self.onmessage = (ev) => {
   // cfg:   { sr, nch, total, from?, fi?, fo?, limit? }  lengths in samples
   //        total  length of the whole output; from: where in it we start (preview from the middle)
   //        fi/fo  fade over the start and end of the whole output
-  // piece: { n, off?, gain?, fi?, fo?, marks?, xin?, xout?, chain?, inN?, inFrom?, pre? }
+  // piece: { n, off?, gain?, line?, fi?, fo?, bi?, bo?, marks?, xin?, xout?, chain?, inN?, inFrom?, pre? }
   //        n      its full length; off: where in it the audio we push starts
   //        marks  [{ at, l, r }] cut points that get a short click-free taper before (l) and after (r)
   //        xin/xout  samples that overlap the piece before / after it (crossfade).
   //                  A piece's own fade (fi/fo) replaces the crossfade's curve on that side.
+  //        line   volume points (see lineAt), t in samples from the start of the piece
+  //        bi/bo  { n, like } blend in / out over n samples. Unlike xin and xout, this only shapes the piece itself:
+  //               the one it blends with is another voice of the Mixer. A piece's own fade replaces it too.
   //        chain  effects (see Chain). Then n and off count finished samples, inN is the length of the audio
   //               before them, inFrom where in it we start (chainFrom) and pre the joins inside it.
   class Engine {
@@ -752,11 +888,14 @@ self.onmessage = (ev) => {
           if (m.r) for (let k = Math.max(0, a - m.at), e = Math.min(T, b - m.at); k < e; k++) x[m.at + k - a] *= k / T;
         }
         if (p.gain !== 1) for (let i = 0; i < x.length; i++) x[i] *= p.gain;
+        if (p.bi && !p.cfi) for (let i = a, e = Math.min(b, p.bi.n); i < e; i++) x[i - a] *= blendGain((i + 0.5) / p.bi.n, p.bi.like);
+        if (p.bo && !p.cfo) for (let i = Math.max(a, n - p.bo.n); i < b; i++) x[i - a] *= blendGain((n - i - 0.5) / p.bo.n, p.bo.like);
         if (p.cfi) for (let i = a; i < Math.min(b, p.fi); i++) x[i - a] *= p.cfi[i];
         if (p.cfo) for (let i = Math.max(a, n - p.fo); i < b; i++) x[i - a] *= p.cfo[n - 1 - i];
         if (p.xin && !p.cfi) for (let i = a; i < Math.min(b, p.xin); i++) x[i - a] *= Math.sin((Math.PI / 2) * (i + 0.5) / p.xin);
         if (p.xout && !p.cfo) for (let i = Math.max(a, n - p.xout); i < b; i++) x[i - a] *= Math.cos((Math.PI / 2) * (i - (n - p.xout) + 0.5) / p.xout);
       }
+      if (p.line && p.line.length) rideLine(ch, a, b, p.line);
       p.at = b;
       // the end of this piece waits for the start of the next one
       const e = clamp(n - p.xout, a, b);
@@ -777,6 +916,41 @@ self.onmessage = (ev) => {
     finish() {
       return this.lim ? this.lim.finish() : Array.from({ length: this.nch }, () => new Float32Array(0));
     }
+  }
+
+  // Plays any number of pieces at once, each through an Engine of its own, and adds them up. Always two channels.
+  // cfg:   as for Engine. Its fades and the limiter work on the whole mix.
+  // piece: as for Engine, plus at: where in the mix it starts
+  // Push what each piece needs up to some point in the mix, then take() everything before that point.
+  class Mixer {
+    constructor(cfg) {
+      this.sr = cfg.sr;
+      this.end = new Engine({ ...cfg, nch: 2 });
+      this.o = cfg.from || 0;
+      this.bus = [new Float64Array(131072), new Float64Array(131072)]; // the mix from position o on
+      this.voices = new Map();
+    }
+    begin(k, piece) {
+      const e = new Engine({ sr: this.sr, nch: 2, total: piece.n, from: piece.off || 0 });
+      e.begin(piece);
+      this.voices.set(k, { e, at: piece.at });
+    }
+    // the next stretch of piece k; returns how far into the mix that piece is ready
+    push(k, ch) {
+      const v = this.voices.get(k), out = v.e.push(ch), pos = v.at + v.e.pos, n = out[0].length, need = pos - this.o;
+      if (need > this.bus[0].length) this.bus = this.bus.map((x) => { const y = new Float64Array(need * 2); y.set(x); return y; });
+      const from = pos - n - this.o;
+      this.bus.forEach((y, c) => { const x = out[c]; for (let i = Math.max(0, -from); i < n; i++) y[from + i] += x[i]; });
+      return pos;
+    }
+    take(to) {
+      const n = Math.max(0, to - this.o);
+      if (n > this.bus[0].length) this.bus = this.bus.map((x) => { const y = new Float64Array(n); y.set(x); return y; });
+      const out = this.bus.map((x) => { const y = new Float32Array(x.subarray(0, n)); x.copyWithin(0, n); x.fill(0, x.length - n); return y; });
+      this.o += n;
+      return this.end.emit(out);
+    }
+    finish() { return this.end.finish(); }
   }
 
   // Where each piece starts in the output, and how far neighbours overlap.
@@ -859,11 +1033,184 @@ self.onmessage = (ev) => {
     }
   }
 
+  /* --------------------------------------------------------------- beats */
+  const BANDS = 16, LOOK = BANDS + 12;
+  const EARLY = 0.008; // a beat is put just before its hit, so that a cut there keeps the whole hit
+  // Finds the beat. Push a recording, or a stretch of one, from its start. result() gives
+  //   bpm, beats   tempo and times in seconds; no beats where nothing steady can be heard
+  //   looks        what each beat sounds like: LOOK numbers per beat, BANDS of loudness (low to high) and the 12 notes
+  //   step, steps  the same for every `step` seconds, for music without a beat
+  class Beats {
+    constructor(sr) {
+      this.d = Math.max(1, Math.round(sr / 24000)); // the rhythm doesn't need the very high sounds
+      this.r = sr / this.d;
+      this.N = 1024; this.M = 4096; // short frames for the rhythm, long ones to tell notes apart
+      this.o = -this.M / 2; this.end = 0; // the audio kept in x: from o up to end
+      this.x = new Float32Array(1 << 17);
+      this.acc = 0; this.left = 0;
+      this.f = 0; this.g = 0; // next short frame (every 10 ms), next long one (every 100 ms)
+      this.jumps = []; this.last = [new Float32Array(BANDS), new Float32Array(BANDS)];
+      this.loud = []; this.notes = [];
+      const map = (N, fn) => Int8Array.from({ length: N / 2 }, (_, k) => fn(k * this.r / N));
+      this.band = map(this.N, (f) => (f >= 40 && f < 9000 ? Math.floor(BANDS * Math.log(f / 40) / Math.log(225)) : -1));
+      this.note = map(this.M, (f) => (f > 100 && f < 2000 ? (((Math.round(69 + 12 * Math.log2(f / 440)) % 12) + 12) % 12) : -1));
+    }
+    push(ch) {
+      const { d } = this, l = ch[0], r = ch[1] || l, n = l.length, scale = 1 / (2 * d);
+      let { x, acc, left, end } = this;
+      const need = end + Math.ceil(n / d) + 1 - this.o;
+      if (need > x.length) { x = new Float32Array(need * 2); x.set(this.x.subarray(0, end - this.o)); this.x = x; }
+      for (let i = 0; i < n; i++) { acc += l[i] + r[i]; if (++left === d) { x[end++ - this.o] = acc * scale; acc = 0; left = 0; } }
+      Object.assign(this, { acc, left, end });
+      this.run();
+    }
+    // two frames go through one transform; `put` gets the power of both at each frequency
+    pair(N, c0, c1, put) {
+      const win = hann(N), re = new Float64Array(N), im = new Float64Array(N), a = c0 - N / 2 - this.o, b = c1 - N / 2 - this.o, { x } = this;
+      for (let i = 0; i < N; i++) { re[i] = x[a + i] * win[i]; im[i] = x[b + i] * win[i]; }
+      getFFT(N)(re, im);
+      for (let k = 1; k < N / 2; k++) { const j = N - k, p = re[k] + re[j], q = im[k] - im[j], s = im[k] + im[j], t = re[j] - re[k]; put(k, (p * p + q * q) / 4, (s * s + t * t) / 4); }
+    }
+    run() {
+      const { r, N, M, band, note } = this, at = (f) => Math.round(f * r / 100), mid = (g) => Math.round((g + 0.5) * r / 10);
+      while (at(this.f + 1) + N / 2 <= this.end) {
+        const e = [new Float32Array(BANDS), new Float32Array(BANDS)];
+        this.pair(N, at(this.f), at(this.f + 1), (k, p, q) => { const b = band[k]; if (b >= 0) { e[0][b] += p; e[1][b] += q; } });
+        for (const y of e) {
+          let up = 0;
+          for (let b = 0; b < BANDS; b++) { y[b] = Math.log10(1 + 100 * y[b]); up += Math.max(0, y[b] - this.last[0][b]); }
+          this.jumps.push(this.f < 2 ? 0 : up);
+          this.last = [this.last[1], y];
+          this.f++;
+        }
+        this.loud.push(e[0].map((v, b) => (v + e[1][b]) / 2)); // every 20 ms
+      }
+      while (mid(this.g + 1) + M / 2 <= this.end) {
+        const c = [new Float32Array(12), new Float32Array(12)];
+        this.pair(M, mid(this.g), mid(this.g + 1), (k, p, q) => { const n = note[k]; if (n >= 0) { c[0][n] += Math.sqrt(p); c[1][n] += Math.sqrt(q); } });
+        this.notes.push(c[0], c[1]);
+        this.g += 2;
+      }
+      const keep = Math.min(at(this.f) - N / 2, mid(this.g) - M / 2) - this.o;
+      if (keep > 65536) { this.x.copyWithin(0, keep, this.end - this.o); this.o += keep; }
+    }
+    // the average look from a to b, in seconds
+    look(a, b, out, o) {
+      const n = this.loud.length, i0 = clamp(Math.round(a * 50), 0, n - 1), i1 = clamp(Math.round(b * 50), i0 + 1, n);
+      for (let i = i0; i < i1; i++) for (let k = 0; k < BANDS; k++) out[o + k] += this.loud[i][k] / (i1 - i0);
+      const m = this.notes.length, j0 = clamp(Math.floor(a * 10), 0, m - 1), j1 = clamp(Math.ceil(b * 10), j0 + 1, m);
+      for (let j = j0; j < j1; j++) { const w = Math.max(0.01, Math.min(b * 10, j + 1) - Math.max(a * 10, j)); for (let k = 0; k < 12; k++) out[o + BANDS + k] += this.notes[j][k] * w; }
+    }
+    result() {
+      const secs = this.end / this.r;
+      this.push([new Float32Array(this.M * this.d)]); // silence, to get the last frames through
+      const step = 0.1, count = Math.max(1, Math.floor(secs / step)), steps = new Float32Array(count * LOOK);
+      for (let i = 0; i < count; i++) this.look(i * step, (i + 1) * step, steps, i * LOOK);
+      const { bpm, beats } = this.track(Math.min(this.jumps.length, Math.ceil(secs * 100))), looks = new Float32Array(beats.length * LOOK);
+      for (let i = 0; i < beats.length; i++) this.look(beats[i], i + 1 < beats.length ? Math.min(beats[i + 1], beats[i] + 1.2) : Math.min(secs, beats[i] + (bpm ? 60 / bpm : 0.5)), looks, i * LOOK);
+      return { bpm, beats, looks, step, steps };
+    }
+    track(n) {
+      const none = { bpm: 0, beats: new Float64Array(0) };
+      if (n < 400) return none;
+      // sudden jumps only, brought to an even level so a quiet verse counts as much as a loud chorus
+      const sum = (v, w) => { const s = new Float64Array(n + 1); for (let i = 0; i < n; i++) s[i + 1] = s[i] + v[i]; return (i) => { const a = Math.max(0, i - w), b = Math.min(n, i + w); return (s[b] - s[a]) / (b - a); }; };
+      const mean = sum(this.jumps, 50), y = new Float64Array(n), x = new Float64Array(n);
+      for (let i = 0; i < n; i++) y[i] = Math.max(0, this.jumps[i] - mean(i));
+      let all = 0;
+      for (let i = 0; i < n; i++) { x[i] = y[i] * y[i]; all += x[i] / n; }
+      if (!(all > 0)) return none;
+      // (the faint ripple of a held chord is no rhythm: jumps under FAINT count for less and less)
+      const FAINT = 0.5, near = sum(x, 400), lev = Float64Array.from({ length: n }, (_, i) => Math.sqrt(near(i) + 0.02 * all + FAINT * FAINT));
+      for (let i = 0; i < n; i++) x[i] = y[i] / lev[i];
+
+      // How well each beat length fits, in windows of 10 s: how much the sound repeats after 1, 2, 3... beats.
+      const W = 1024, S = 256, J = 241, len = Float64Array.from({ length: J }, (_, j) => 30 * Math.exp(j * 0.005)), many = [[1, 1], [2, 0.7], [3, 0.4], [4, 0.5], [6, 0.25], [8, 0.25]];
+      // most music sits around 115 beats a minute: that decides between a tempo and its double or half
+      const usual = len.map((l) => Math.exp(-0.5 * (Math.log2(6000 / l / 115) / 0.7) ** 2));
+      const wins = Math.max(1, Math.ceil((n - W) / S) + 1), fit = [], fft = getFFT(2 * W), re = new Float64Array(2 * W), im = new Float64Array(2 * W);
+      for (let w = 0; w < wins; w++) {
+        const a = Math.max(0, Math.min(w * S, n - W)), m = Math.min(W, n - a);
+        let avg = 0;
+        for (let i = 0; i < m; i++) avg += x[a + i] / m;
+        re.fill(0); im.fill(0);
+        for (let i = 0; i < m; i++) re[i] = x[a + i] - avg;
+        fft(re, im);
+        for (let i = 0; i < 2 * W; i++) { re[i] = re[i] * re[i] + im[i] * im[i]; im[i] = 0; }
+        fft(re, im);
+        const f = new Float32Array(J), whole = re[0] + 0.2 * m * 2 * W;
+        for (let j = 0; j < J; j++) {
+          let s = 0, t = 0;
+          for (const [k, v] of many) {
+            const l = k * len[j], i = Math.floor(l);
+            if (l > 0.7 * m) break;
+            s += v * (re[i] + (re[i + 1] - re[i]) * (l - i)) / whole * m / (m - l);
+            t += v;
+          }
+          f[j] = t ? s / t : 0;
+        }
+        fit.push(f);
+      }
+      // the best beat length for each window, changing as little as possible from one to the next
+      const from = [];
+      let score = fit[0].map((v, j) => v * usual[j]);
+      for (let w = 1; w < wins; w++) {
+        let top = 0;
+        for (let j = 1; j < J; j++) if (score[j] > score[top]) top = j;
+        const next = new Float32Array(J), back = new Int16Array(J);
+        for (let j = 0; j < J; j++) {
+          let b = score[top] - 0.3, k = top;
+          for (let q = Math.max(0, j - 6), e = Math.min(J - 1, j + 6); q <= e; q++) { const v = score[q] - 0.01 * Math.abs(q - j); if (v > b) { b = v; k = q; } }
+          next[j] = b + fit[w][j] * usual[j]; back[j] = k;
+        }
+        score = next; from.push(back);
+      }
+      let j = 0;
+      for (let q = 1; q < J; q++) if (score[q] > score[j]) j = q;
+      const path = new Int16Array(wins);
+      for (let w = wins - 1; w >= 0; w--) { path[w] = j; if (w) j = from[w - 1][j]; }
+      const sure = Float32Array.from(path, (q, w) => fit[w][q]);
+
+      // Walk through the jumps, landing on strong ones about one beat apart.
+      const winAt = (i) => clamp((i - W / 2) / S, 0, wins - 1);
+      const beatLen = (i) => { const p = winAt(i), w = Math.floor(p), v = Math.min(wins - 1, w + 1), a = path[w], b = path[v]; return Math.abs(a - b) > 8 ? len[path[Math.round(p)]] : 30 * Math.exp(0.005 * (a + (b - a) * (p - w))); };
+      const best = new Float64Array(n), prev = new Int32Array(n).fill(-1), ln = Float64Array.from({ length: 256 }, (_, i) => Math.log(i));
+      for (let i = 0; i < n; i++) {
+        const l = beatLen(i), a = Math.max(0, i - Math.round(2 * l)), lnl = Math.log(l);
+        let m = 0, k = -1;
+        for (let q = i - Math.round(l / 2); q >= a; q--) { const c = ln[i - q] - lnl, v = best[q] - 100 * c * c; if (v > m) { m = v; k = q; } }
+        best[i] = x[i] + m; prev[i] = k;
+      }
+      let e = n - 1;
+      for (let i = Math.max(0, n - Math.round(1.5 * beatLen(n - 1))); i < n; i++) if (best[i] > best[e]) e = i;
+      const at = [];
+      for (let i = e; i >= 0; i = prev[i]) at.push(i);
+      at.reverse();
+      // only where there really is a steady beat
+      const steady = (i) => { const p = Math.round(winAt(i)); return Math.max(sure[p], sure[Math.max(0, p - 1)], sure[Math.min(wins - 1, p + 1)]) > 0.2; };
+      const kept = at.filter(steady);
+      if (kept.length < 8) return none;
+      // A break without drums keeps its beats when the same beat goes on after it, still in step. Right next to the
+      // break some beats are only guessed, without a hit of their own: those don't count.
+      const hit = (i) => { let m = 0; for (let j = Math.max(0, i - 3); j < Math.min(n, i + 4); j++) m = Math.max(m, y[j]); return m; };
+      const usualHit = kept.map(hit).sort((a, b) => a - b)[kept.length >> 1];
+      const real = (k, d) => { let c = 0; while (c < 8 && kept[k] != null && hit(kept[k]) < 0.4 * usualHit) { k += d; c++; } return k; };
+      const pace = (k, d) => { const g = []; for (let i = k; g.length < 16 && kept[i + d] != null && Math.abs(kept[i + d] - kept[i]) < 120; i += d) g.push(Math.abs(kept[i + d] - kept[i])); return g.length > 7 ? g.reduce((a, v) => a + v, 0) / g.length : 0; };
+      for (let k = kept.length - 1; k > 0; k--) {
+        if (kept[k] - kept[k - 1] < 120) continue;
+        const p = real(k - 1, -1), q = real(k, 1), gap = kept[q] - kept[p], a = pace(p, -1), b = pace(q, 1), l = (a + b) / 2, m = Math.round(gap / l);
+        if (a && b && gap < 2400 && Math.abs(a / b - 1) < 0.02 && Math.abs(gap / l - m) < 0.2) kept.splice(p + 1, q - p - 1, ...Array.from({ length: m - 1 }, (_, i) => kept[p] + gap * (i + 1) / m));
+      }
+      const gaps = kept.slice(1).map((v, i) => v - kept[i]).sort((a, b) => a - b), mid = gaps[gaps.length >> 1], even = gaps.filter((g) => Math.abs(g / mid - 1) < 0.1);
+      return { bpm: 6000 * even.length / even.reduce((a, v) => a + v, 0), beats: Float64Array.from(kept, (i) => Math.max(0, i / 100 - EARLY)), sure };
+    }
+  }
+
   // dB to add so something this loud reaches the target. Near-silence is left alone.
   function matchDb(lufs) {
     if (!(lufs > -60)) return 0;
     return clamp(TARGET_LUFS - lufs, -30, 24);
   }
 
-  return { CEILING_DB, TARGET_LUFS, dbToGain, fadeCurve, Limiter, Engine, layout, Meter, matchDb, Noise, quietSpots, noiseFloor, hasFilters, hasSpeed, outSamples, chainFrom, getFFT };
+  return { CEILING_DB, TARGET_LUFS, FLAT, BANDS, LOOK, dbToGain, fadeCurve, lineGain, lineHeight, lineAt, blendGain, Likeness, lineUp, Limiter, Engine, Mixer, layout, Meter, Beats, matchDb, Noise, quietSpots, noiseFloor, EFFECTS, effects, hasFilters, hasSpeed, outSamples, chainFrom, getFFT };
 });

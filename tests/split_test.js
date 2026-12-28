@@ -32,12 +32,14 @@ function check(name, truth, songs) {
 (async () => {
   let all = true;
   const cases = [
-    ["demo (5 songs)", D.generate({ sampleRate: 44100 }), { minLen: 25 }],
-    ["10 songs, mixed transitions", D.generate({ long: true, songs: 10, seed: 3, sampleRate: 22050 }), { minLen: 45 }],
-    ["10 songs, same band", D.generate({ long: true, songs: 10, seed: 5, sameBand: true, sampleRate: 22050 }), { minLen: 45 }],
-    ["12 songs, seed 9", D.generate({ long: true, songs: 12, seed: 9, sampleRate: 22050 }), { minLen: 45 }],
+    ["demo (5 songs)", { sampleRate: 44100 }, { minLen: 25 }],
+    ["10 songs, mixed transitions", { long: true, songs: 10, seed: 3, sampleRate: 22050 }, { minLen: 45 }],
+    ["10 songs, same band", { long: true, songs: 10, seed: 5, sameBand: true, sampleRate: 22050 }, { minLen: 45 }],
+    ["12 songs, seed 9", { long: true, songs: 12, seed: 9, sampleRate: 22050 }, { minLen: 45 }],
+    ["7 songs, breakdown and crossfade", { long: true, songs: 7, seed: 14, sampleRate: 22050 }, { minLen: 45 }],
   ];
-  for (const [name, buf, opt] of cases) {
+  for (const [name, settings, opt] of cases) {
+    const buf = D.generate(settings);
     const t0 = Date.now();
     const prep = await S.prepare(buf);
     const F = await S.analyze(buf, prep);
