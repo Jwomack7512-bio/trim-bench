@@ -115,6 +115,7 @@
     const cut = toRec(c, t), d = put(mix, { ...c, a: cut, at: t });
     c.b = cut;
     d.at = endOf(c);
+    for (const cue of mix.cues || []) if (cue.clip === id && cue.point >= cut) cue.clip = d.id;
     if (c.fx) { delete c.fx.fo; if (!Object.keys(c.fx).length) delete c.fx; }
     if (d.fx) { delete d.fx.fi; if (!Object.keys(d.fx).length) delete d.fx; }
     return d;
@@ -337,6 +338,7 @@
     return {
       total, parts, plain: !layered && !changed,
       fi: parts.length && !parts[0].at && !parts.some((p) => !p.at && p.fx.fi != null) ? F : 0, fo: parts.some((p) => p.at + p.n === total && p.fx.fo != null) ? 0 : F,
+      ...(mix.endingFade != null ? { fo: Math.min(total, Math.round(mix.endingFade * SR)) } : {}),
       limit: layered || mix.match || parts.some((p) => p.chain || p.gain > 0 || (p.line && p.line.some((q) => q.v > D.FLAT))),
     };
   }
@@ -451,6 +453,108 @@
     return Math.abs(to - t) <= ON_BEAT && to > c.at + SHORT && to < endOf(c) - SHORT ? to : t;
   }
 
+  /* ---------------------------------------------------- choreography cues */
+  // A musical cue points at a sample in one particular clip. Its saved time is
+  // the absolute fallback for a detached cue, or the invariant for a lock.
+  function cueTime(mix, cue) {
+    if (cue.clip == null) return cue.at;
+    const c = get(mix, cue.clip);
+    if (!c || cue.point < c.a - 1e-7 || cue.point > c.b + 1e-7) return null;
+    return toMix(c, cue.point);
+  }
+  function conflict(mix) {
+    const cue = (mix.cues || []).find((q) => {
+      if (!q.locked) return false;
+      const t = cueTime(mix, q);
+      return t == null || Math.abs(q.at - t) > 1 / SR;
+    });
+    return cue ? "This would move or remove “" + cue.label + "”. Unlock it in Form tools first." : "";
+  }
+  function syncCues(mix) {
+    for (const q of mix.cues || []) {
+      const t = cueTime(mix, q);
+      if (t == null) { delete q.clip; delete q.point; }
+      else if (!q.locked) q.at = t;
+    }
+  }
+  function cueClip(mix, t, selected) {
+    const heard = audible(mix);
+    const available = mix.clips.filter((c) => heard.has(c.track) && c.at <= t + 1e-7 && endOf(c) >= t - 1e-7);
+    const rank = (c) => (endOf(c) > t + 1e-7 ? 4 : 0) + (selected?.has(c.id) ? 2 : 0) + (c.effect ? 0 : 1);
+    return available.sort((a,b) => rank(b)-rank(a) || b.at - a.at)[0];
+  }
+  function addCue(mix, label, at, mode, selected, count = false) {
+    const cue = { id: ++mix.n, label, at, count };
+    if (mode !== "time") {
+      const c = cueClip(mix, at, selected);
+      if (!c) { mix.n--; return null; }
+      cue.clip = c.id; cue.point = toRec(c, at); cue.locked = mode === "lock";
+    }
+    (mix.cues ||= []).push(cue);
+    return cue;
+  }
+
+  /* --------------------------------------------------- arranging a routine */
+  // The draft owns its clips. A gap belongs to a position between clips, not to
+  // either song. Negative gaps are crossfades. Never edit the live mix to listen.
+  function sequence(source, track, combine = false, selected = null) {
+    const mix = copy(source), dest = selected ? addTrack(mix, "Sequence") : mix.tracks.find((t) => t.id === track);
+    const clips = combine ? mix.clips.filter((c) => !selected || selected.has(c.id)).sort((p, q) => p.at - q.at) : on(mix, track);
+    const gaps = clips.slice(1).map((c, i) => combine ? 0 : c.at - endOf(clips[i]));
+    const start = combine && !selected ? 0 : clips[0]?.at || 0;
+    if (combine) {
+      const heard = audible(mix);
+      if (!heard.has(dest.id) || clips.some((c) => !heard.has(c.track))) throw Error("Unmute the tracks and turn off Solo before combining layers.");
+      for (const c of clips) {
+        const diff = mix.tracks.find((t) => t.id === c.track).gain - dest.gain;
+        if (diff) c.fx = { ...c.fx, gain: (c.fx?.gain || 0) + diff };
+        c.track = dest.id;
+      }
+    }
+    const draft = { mix, clips, gaps, start, track: dest.id };
+    if (combine) arrange(draft);
+    return draft;
+  }
+
+  // Rebuild just this track. Shortening or reordering a piece may reduce
+  // the available overlap. Keep intentional pauses and other tracks intact.
+  function arrange({ clips, gaps, start }) {
+    let shortened = false;
+    clips.forEach((c, i) => {
+      if (!i) { c.at = start; return; }
+      const p = clips[i - 1], min = -Math.min(lenOf(p), lenOf(c)) / 2;
+      if (gaps[i - 1] < min) { shortened = gaps[i - 1] < min - 1e-6 || shortened; gaps[i - 1] = min; }
+      c.at = endOf(p) + gaps[i - 1];
+    });
+    return shortened;
+  }
+
+  // Compare different joins against the SAME two source cuts, even after
+  // switching styles repeatedly. A fixed hit is where B reaches full volume.
+  function transition(draft, i, base, gap, fixed, rangeA, rangeB) {
+    const { clips, gaps } = draft, p = clips[i], c = clips[i + 1];
+    const hit = Math.max(endOf(base.p), base.c.at);
+    const b = fixed ? toRec(base.p, hit - Math.max(0, gap)) : base.p.b;
+    const a = fixed ? toRec(base.c, hit + Math.min(0, gap)) : base.c.a;
+    if (!Number.isFinite(gap) || !Number.isFinite(a + b)) throw Error("Choose a valid transition length.");
+    if (a < rangeB.a - 1e-6)
+      throw Error("No room before the incoming beat. Choose a later start in the second song or turn off Keep hit time.");
+    if (b > rangeA.b + 1e-6)
+      throw Error("The outgoing song ends too early to hold this hit. Use a longer pause or turn off Keep hit time.");
+    const left = (b - p.a) / speedOf(p), right = (c.b - a) / speedOf(c);
+    if (left < SHORT || right < SHORT || left < -2 * (gaps[i - 1] || 0) - 1e-6 || right < -2 * (gaps[i + 1] || 0) - 1e-6)
+      throw Error("This would cut into the next transition or leave too little audio. Try a shorter pause.");
+    if (-gap > Math.min(left, right) / 2 + 1e-6)
+      throw Error("Choose a shorter crossfade. It can cover up to half of either piece.");
+    p.b = Math.min(b, rangeA.b);
+    c.a = Math.max(a, rangeB.a);
+    // Explicit fades override automatic blends. Replace only the two facing fades.
+    if (p.fx) delete p.fx.fo;
+    if (c.fx) delete c.fx.fi;
+    gaps[i] = gap;
+    arrange(draft);
+  }
+
   /* --------------------------------------------------------- smoother joins */
   // The two pieces that meet at a join: the piece and the one before it on its track, or else the one after it.
   function joinOf(mix, id) {
@@ -532,5 +636,6 @@
     SR, SHORT, TOUCH, JOIN, speedOf, lenOf, endOf, toMix, toRec, get, on, lengthOf, audible, create, addTrack, put, fits, roomOn, shift,
     split, cleave, board, copyStretch, cutStretch, remove, paste, move, trim, settle, seen, addPoint, movePoint, dropPoint, rideStretch,
     follows, edges, job, alike, render, nearest, snapMove, snapEdge, onBeat, joinOf, joinNear, joinRoom, joins, fineTune, setJoin,
+    sequence, arrange, transition, cueTime, cueClip, addCue, syncCues, conflict,
   };
 });

@@ -1,4 +1,4 @@
-/* Trim Bench 3.0 — app shell: editor, song list, sound settings, playback, YouTube, export. */
+/* Trim Bench — app shell: editor, song list, sound settings, playback, YouTube, export. */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -411,6 +411,7 @@
       if (saving[kind] === state) status("Couldn't save to History: " + e.message, "warn");
     }
     showSaveState();
+    return state.label === "Saved";
   }
   function projectRecord() {
     const src = S.src || {};
@@ -544,9 +545,11 @@
     const info = document.createElement("div");
     info.className = "hinfo";
     const t = document.createElement("b");
-    t.textContent = rec.title;
+    t.textContent = rec.snapshot ? rec.snapshot + " · " + rec.title : rec.title;
     const sub = document.createElement("span");
     const parts = [KIND[rec.kind] || "", rec.mode === "trim" ? "trim & combine" : plural(rec.songCount || 0, "song", "songs"), fmtShort(rec.duration || 0), "edited " + when(rec.updated)];
+    if (rec.snapshot) parts.unshift("Snapshot");
+    else if (rec.fromSnapshot) parts.unshift("Copy of " + rec.fromSnapshot);
     if (rec.exported) parts.push("exported " + when(rec.exported));
     const lost = mix ? rec.recs.filter((r) => !r.aid && r.kind !== "demo").length : 0;
     if (!compact && lost) parts.push(lost === rec.recs.length ? "audio not kept" : `audio of ${plural(lost, "recording", "recordings")} not kept`);
@@ -563,10 +566,12 @@
       b.onclick = (e) => { e.stopPropagation(); fn(); };
       acts.appendChild(b);
     };
-    btn("Open", "tbtn sm", "Open it with your cuts and titles", () => { $("dlgHistory").close(); openProject(rec.id); });
+    btn(rec.snapshot ? "Open copy" : "Open", "tbtn sm", "Open it with your cuts and titles", () => { $("dlgHistory").close(); openProject(rec.id); });
     if (!compact) {
-      btn('<svg><use href="#i-export"/></svg>Export again', "tbtn sm", "Open it and export with the current settings", () => { $("dlgHistory").close(); openProject(rec.id, { exportAfter: true }); });
+      if (rec.snapshot) btn("Rename", "tbtn sm", "Rename this snapshot", () => nameSnapshot(rec));
+      else btn('<svg><use href="#i-export"/></svg>Export again', "tbtn sm", "Open it and export with the current settings", () => { $("dlgHistory").close(); openProject(rec.id, { exportAfter: true }); });
       btn('<svg><use href="#i-trash"/></svg>', "ibtn sm", "Remove from History (exported files are kept)", async () => {
+        if (rec.snapshot && !confirm("Remove the saved snapshot “" + rec.snapshot + "”?")) return;
         await TBHistory.remove(rec.id);
         if (rec.id === S.projectId) S.projectId = null;
         MX.forget(rec.id);
@@ -585,14 +590,14 @@
     let all = [];
     try { all = await TBHistory.list(); } catch (e) { $("historyFoot").textContent = "History isn't available: " + e.message; return; }
     const q = $("historySearch").value.trim().toLowerCase();
-    const shown = q ? all.filter((r) => (r.title + " " + (r.tags && r.tags.artist) + " " + (r.tags && r.tags.album)).toLowerCase().includes(q)) : all;
+    const shown = q ? all.filter((r) => [r.title,r.snapshot,r.tags?.artist,r.tags?.album].join(" ").toLowerCase().includes(q)) : all;
     for (const rec of shown) list.appendChild(historyItem(rec, false));
     $("historyEmpty").hidden = shown.length > 0;
     $("historyEmpty").textContent = all.length ? "Nothing matches that search." : "Recordings you open will show up here, with their cuts and titles.";
     const sizes = new Map(); // audio that several entries use is only there once
     for (const r of all) { if (r.audio) sizes.set(r.id, r.audio.size); for (const q of r.recs || []) if (q.aid) sizes.set(q.aid, q.size || 0); }
     const bytes = [...sizes.values()].reduce((a, v) => a + v, 0);
-    $("historyFoot").textContent = `${plural(all.length, "entry", "entries")} · ${sizeText(bytes)} of audio kept on this computer · the ${TBHistory.MAX_PROJECTS} most recent are kept`;
+    $("historyFoot").textContent = `${sizeText(bytes)} of local audio · Keeps ${TBHistory.MAX_PROJECTS} recent projects and all named snapshots`;
     $("historyClear").disabled = !all.length;
   }
   async function refreshRecent() {
@@ -605,9 +610,64 @@
   }
   function showHistory() {
     $("historySearch").value = "";
+    const active = mixing() && MX.isOpen();
+    $("projectSave").hidden = $("snapshotNew").hidden = !active;
+    $("projectVideo").checked = false;
+    $("projectVideoLabel").hidden = !active || !MX.X.mix.video;
+    $("projectHint").textContent = active
+      ? "Save project downloads an editable .trimbench file with all source audio. Snapshots keep a version on this computer."
+      : "Open a .trimbench file or choose a local entry below. Save projects and snapshots from Edit & mix.";
     renderHistory();
     $("dlgHistory").showModal();
   }
+  let renaming = null;
+  function nameSnapshot(rec) {
+    renaming = rec;
+    $("snapshotTitle").textContent = rec ? "Rename snapshot" : "Save snapshot";
+    $("snapshotError").hidden = true;
+    $("snapshotName").value = rec?.snapshot || "";
+    $("dlgSnapshot").showModal();
+    $("snapshotName").select();
+  }
+  $("snapshotNew").onclick = () => nameSnapshot(null);
+  $("snapshotCancel").onclick = () => $("dlgSnapshot").close();
+  $("dlgSnapshot").oncancel = (e) => { if ($("snapshotSave").disabled) e.preventDefault(); };
+  $("snapshotForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = $("snapshotName").value.trim();
+    if ($("snapshotSave").disabled) return;
+    if (!name) {
+      $("snapshotError").textContent = "Enter a version name.";
+      $("snapshotError").hidden = false;
+      $("snapshotName").focus();
+      return;
+    }
+    $("snapshotSave").disabled = $("snapshotCancel").disabled = true;
+    try {
+      if (renaming) await TBHistory.put({...renaming, snapshot:name});
+      else await MX.saveVersion(name);
+      $("historySearch").value = "";
+      $("dlgSnapshot").close();
+      renderHistory(); refreshRecent();
+    } catch (err) {
+      $("snapshotError").textContent = "Couldn't save this snapshot. " + err.message;
+      $("snapshotError").hidden = false;
+    } finally {
+      $("snapshotSave").disabled = $("snapshotCancel").disabled = false;
+    }
+  };
+  $("projectOpen").onclick = () => $("projectInput").click();
+  $("projectInput").onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    $("dlgHistory").close();
+    MX.openPortable(file);
+  };
+  $("projectSave").onclick = () => {
+    $("dlgHistory").close();
+    MX.savePortable($("projectVideo").checked);
+  };
 
   function sourceMarks(src) {
     if (src.chapters && src.chapters.length >= 2) {
@@ -769,7 +829,7 @@
     $("btnOpen").title = mix ? "Add audio or video files to the mix (Ctrl+O)" : "Open an audio or video file (Ctrl+O)";
     $("dropText").textContent = mix ? "Drop to add to the mix" : "Drop to open";
     $("tagAlbumLbl").textContent = m === "split" ? "Album" : "Title";
-    $("statusTip").textContent = mix ? "Drag to move · Alt: place freely · Shift+drag: mark a stretch · Right-click for more" : TIP;
+    $("statusTip").textContent = mix ? "Drag the waveform to highlight · Drag the title to move · Drag the playhead to seek" : TIP;
     note("");
     if (!quiet) changed();
   }
@@ -811,7 +871,8 @@
       const has = MX.has();
       $("lcdTotal").textContent = "/ " + fmtShort(MX.length());
       renderSound();
-      for (const id of [...TRANSPORT, "btnSmooth"]) $(id).disabled = !has;
+      for (const id of [...TRANSPORT, "btnSmooth", "mixArrange"]) $(id).disabled = !has;
+      $("mixArrange").disabled = !MX.isOpen();
       $("btnZoomSel").disabled = !MX.X.sel.size && !MX.X.mark;
       syncExport();
       return;
@@ -872,7 +933,10 @@
     const seconds = !has ? 0 : mix ? MX.outputLength() : outLength();
     $("btnExport").disabled = seconds < 0.05 || (S.mode === "split" && n === 0);
     exportSummary(seconds, fmtV);
-    $("mixNote").textContent = mix ? MX.notes() : "";
+    $("mixNote").textContent = mix ? [MX.notes(), MX.X.mix.endingFade != null ? "Form tools sets the final fade to " + MX.X.mix.endingFade + " s." : ""].filter(Boolean).join(" ") : "";
+    $("formWarning").hidden = !(mix && MX.overTime());
+    $("formWarning").classList.toggle("warn", mix && MX.overTime());
+    $("formWarning").textContent = mix && MX.overTime() ? "Routine exceeds the target by " + fmt(seconds - MX.X.mix.target, 2) + "." : "";
     const folder = exportFolder();
     const sub = S.mode === "split" && folder ? "\\" + folder : "";
     let full = "";
@@ -1544,7 +1608,7 @@
 
   // Work a job out in samples, ready for the sound engine (dsp.js).
   function makeSpec(job) {
-    if (job.mix) return { mix: job.jb, src: { sr: TM.SR, nch: 2, long: job.long }, parts: job.parts, total: job.jb.total, plain: false };
+    if (job.mix) return { mix: job.jb, rate: job.rate || 1, src: { sr: TM.SR, nch: 2, long: job.long }, parts: job.parts, total: job.jb.total, plain: false };
     const { sr } = job.src, plain = plainJob(job);
     const parts = job.parts.map((p) => {
       const segs = p.ranges.map((r) => ({ a: Math.round(r.a * sr), b: Math.round(r.b * sr) })).filter((r) => r.b > r.a);
@@ -1821,7 +1885,7 @@
   for (const [id, [k, off]] of Object.entries(SLIDERS)) {
     const el = $(id);
     el.addEventListener("input", () => { if (!slideBefore) slideBefore = snapshot(); setSound((f) => { f[k] = +el.value; }, slideBefore); });
-    el.addEventListener("change", () => { if (slideBefore) record(slideBefore); slideBefore = null; });
+    el.addEventListener("change", () => { if (slideBefore && slideBefore !== snapshot()) record(slideBefore); slideBefore = null; });
     el.addEventListener("dblclick", () => { if (soundTargets().some((x) => x.fx && x.fx[k])) setSound((f) => { delete f[k]; }); });
   }
   for (const [id, k] of [["sndHum", "hum"], ["sndSil", "sil"]]) $(id).addEventListener("change", () => { const v = $(id).value; if (v !== "mix") setSound((f) => { f[k] = +v; }); });
@@ -1973,7 +2037,7 @@
     if (P.loop) { stopPlay(); return; }
     if (mixing()) {
       const { mark } = MX.X, clips = MX.targets();
-      if (!mark && !clips.length) { status("Select a piece or Shift+drag a stretch to loop."); return; }
+      if (!mark && !clips.length) { status("Select a piece or drag across a waveform to highlight a stretch to loop."); return; }
       const at = mark ? mark.t0 : Math.min(...clips.map((c) => c.at));
       const to = mark ? mark.t1 : Math.max(...clips.map(TM.endOf));
       startLoop({ make: MX.job, at, to });
@@ -1999,7 +2063,7 @@
   // view: nothing (all of it), { head: s }, { tail: s }, or { at: t } to start at a time in the recording (or the mix)
   //       { at, len } in the mix: only that stretch, which is then kept as { at, to }
   function playJob(make, view = {}, hand) {
-    if (mixing() ? !MX.has() : !S.buf) return;
+    if (mixing() ? !MX.has() && !$("dlgRoutine").open && !$("dlgForm").open : !S.buf) return;
     const job = previewJob(make);
     if (job.mix) {
       if (view.len) view = { at: view.at, to: view.at + view.len };
@@ -2070,7 +2134,7 @@
   // Plays samples [from, to) of a spec, worked out just ahead of the playhead.
   async function runSpec(spec, from, to, hand, loop = null) {
     const ac = audioCtx(), { sr, long } = spec.src, plan = [];
-    if (spec.mix) plan.push({ at: 0, len: (to - from) / sr, a: from / sr, rate: 1 });
+    if (spec.mix) plan.push({ at: 0, len: (to - from) / sr, a: from / sr * spec.rate, rate: spec.rate });
     else for (const p of spec.parts) {
       let o = p.at;
       for (const r of p.segs) {
@@ -2753,8 +2817,9 @@
     const px = tToX(S.playhead);
     if (px >= -2 && px <= W + 2) {
       g.fillStyle = C.ink;
-      g.fillRect(Math.round(px), 0, 1, H - RULER);
-      g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 7); g.closePath(); g.fill();
+      g.fillRect(Math.round(px), 0, mix ? 2 : 1, H - RULER);
+      const grip = mix ? 7 : 5;
+      g.beginPath(); g.moveTo(px - grip, 0); g.lineTo(px + grip, 0); g.lineTo(px, grip + 2); g.closePath(); g.fill();
     }
   }
 
@@ -3443,11 +3508,15 @@
     $("dlgExport").showModal();
   };
   $("closeExport").onclick = () => $("dlgExport").close();
-  $("btnExport").onclick = () => runExport();
+  $("btnExport").onclick = () => {
+    if (mixing() && MX.overTime() && MX.X.mix.warnTime &&
+        !confirm("This routine is " + fmt(MX.outputLength() - MX.X.mix.target, 2) + " over its target. Export anyway?")) return;
+    runExport();
+  };
   $("btnHistory").onclick = showHistory;
   $("historySearch").addEventListener("input", renderHistory);
   $("historyClear").onclick = async () => {
-    if (!confirm("Remove everything from History? Files you exported are kept.")) return;
+    if (!confirm("Remove everything from History including named snapshots? Downloaded projects and exports are kept.")) return;
     await TBHistory.clear();
     S.projectId = null;
     MX.forget();
@@ -3611,8 +3680,10 @@
     e.preventDefault();
     dragDepth = 0;
     $("dropHint").hidden = true;
+    if ($("dlgRoutine").open || $("dlgForm").open) return;
     const fs = [...e.dataTransfer.files], where = mixing() ? MX.dropAt(e) : null;
-    if (fs.length) { if (mixing()) MX.addFiles(fs, { where }); else openFile(fs[0]); }
+    if (fs.length > 1 && !S.buf && !MX.isOpen()) MX.addFiles(fs, { arrange: true });
+    else if (fs.length) { if (mixing()) MX.addFiles(fs, { where }); else openFile(fs[0]); }
     else {
       const txt = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
       if (txt && /^https?:\/\//.test(txt.trim())) fetchUrl(txt.trim());
@@ -3631,6 +3702,7 @@
     const ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && e.key.toLowerCase() === "o") { e.preventDefault(); chooseFile(); return; }
     if (ctrl && e.key.toLowerCase() === "e") { e.preventDefault(); $("btnShowExport").click(); return; }
+    if (ctrl && e.key.toLowerCase() === "s" && mixing() && MX.isOpen()) { e.preventDefault(); MX.savePortable(); return; }
     if (typing) { if (e.key === "Escape") e.target.blur(); return; }
     if (e.key === " " && e.target.type === "checkbox") return;
     if (tag === "button" && tabNavigation && (e.key === " " || e.key === "Enter")) return;
@@ -3713,7 +3785,7 @@
   const MX = window.TBMixView({
     $, S, P, PREFS, RULER, AUDIO_MAX: HISTORY_AUDIO_MAX, clamp, sleep, fmt, fmtShort, plural, rgba, stripExt, savePrefs, status,
     busy, busyText, busyProgress, unbusy, loadAudio, fetchUrl, sendToMix, offer, prune, refreshRecent,
-    record, changed, redraw, setMode, setTags, mixTags, syncExport, savingSoon, writeHistory,
+    record, changed, redraw, setMode, setTags, mixTags, syncExport, savingSoon, writeHistory, download, safeName,
     refresh() { syncReadouts(); redraw(); }, // the selection changed
     fresh() { // another mix takes over: no undo steps, no tags, back to the start
       if (mixing()) setBefore(false);
@@ -3721,7 +3793,7 @@
       if (mixing()) { Object.assign(S, now); Object.assign(hist, steps); updUndo(); setTags(); } else Object.assign(aside, now, steps, { tags: {} });
     },
     size: () => ({ W, H }), colours: () => C, hatch, columns, tToX, setView, zoomTo, reveal, seek,
-    playJob, playAgain, stopPlay, dsp, dspFailed, once, loudness, learnNoise, knownLoud, hearing, setFxOf, edgeFade,
+    playJob, playAgain, stopPlay, startLoop, setBefore, parseTime, audioCtx, undo, dsp, dspFailed, once, loudness, learnNoise, knownLoud, hearing, setFxOf, edgeFade,
   });
 
   /* ================================================================ init */

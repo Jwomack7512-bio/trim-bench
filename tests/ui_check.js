@@ -24,7 +24,7 @@ module.exports = async (call, evaluate) => {
     await call("Emulation.setDeviceMetricsOverride", { width, height: 680, deviceScaleFactor: 1, mobile: false });
     await wait(150);
   }
-  await until('document.readyState === "complete"');
+  await until('document.readyState === "complete" && !!document.getElementById("panels") && !!window.TBRoutine');
   await run(`
     window.errors = [];
     window.addEventListener("error", e => errors.push(e.message));
@@ -49,6 +49,7 @@ module.exports = async (call, evaluate) => {
     HTMLAnchorElement.prototype.click = async function() {
       const blob = await (await fetch(this.href)).blob();
       window.lastDownload = { name: this.download, size: blob.size };
+      if (this.download.endsWith(".wav")) window.lastWave = blob;
       const bytes = new Uint8Array(await blob.slice(0,4096).arrayBuffer());
       const pos = new TextDecoder().decode(bytes).indexOf("TRCK");
       window.track = new TextDecoder("utf-16le").decode(bytes.slice(pos+13,pos+19));
@@ -129,11 +130,121 @@ module.exports = async (call, evaluate) => {
   await check('el("btnLoop").ariaPressed === "true" && el("btnBefore").ariaPressed === "true" && el("lcdTime").textContent !== "0:00.000"', "mix preview and loop");
   await run('click("btnStop"); q("[data-panel=sound]").click()');
   await check('el("soundPanel").offsetWidth && el("btnLoop").ariaPressed === "false"', "mix sound panel and stop");
+  // Use real pointer capture on the compact timeline. The demo starts with a
+  // piece at zero on track 1, so the playhead and its trim handle coincide.
+  await run('click("btnHome"); click("btnZoomFit")');
+  const [left, top, ruler, body] = await run(`(() => {
+    const r = el("wave").getBoundingClientRect();
+    return [r.left, r.top, r.height - 9, q("#trackList .thead").offsetHeight - 12];
+  })()`);
+  const mouse = (type, x, y, buttons, modifiers = 0) => call("Input.dispatchMouseEvent", {
+    type, x: left + x, y: top + y, buttons, modifiers,
+    button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1,
+  });
+  async function drag(x, to, y, modifiers) {
+    await mouse("mouseMoved", x, y, 0, modifiers);
+    await mouse("mousePressed", x, y, 1, modifiers);
+    if (to !== x) await mouse("mouseMoved", to, y, 1, modifiers);
+    await mouse("mouseReleased", to, y, 0, modifiers);
+  }
+  await drag(2, 80, body);
+  const at80 = await run('el("lcdTime").textContent');
+  await check('el("lcdTime").textContent !== "0:00.000" && el("binBody").rows[1].classList.contains("active")', "drag playhead off zero without changing the selected piece");
+  await drag(80, 2, body);
+  await check('el("lcdTime").textContent === "0:00.000"', "drag playhead back to exact start");
+  await drag(40, 80, ruler);
+  assert.equal(await run('el("lcdTime").textContent'), at80);
+  await drag(3, 3, body);
+  await check('el("lcdTime").textContent === "0:00.000" && el("binBody").rows[0].classList.contains("active")', "click waveform edge to seek without trimming");
+  await run('click("btnPlay")');
+  await until('el("lcdTime").textContent !== "0:00.000"');
+  await drag(2, 80, body);
+  await check('el("btnPlay").title.startsWith("Pause")', "resume playback after dragging the moving playhead");
+  await until(`el("lcdTime").textContent > "${at80}"`);
+  await run('click("btnStop"); click("btnHome")');
+  await drag(110, 40, body);
+  await check('el("statusMsg").textContent.startsWith("Marked ") && !q("#binBody .active") && !el("btnZoomSel").disabled', "drag backwards across waveform to highlight a stretch");
+  await run('click("mixArrange"); click("rtMark")');
+  await check('!el("rtMark").hidden && el("rtIn").value !== "0:00.000" && !el("rtApply").disabled', "use a timeline highlight as an excerpt");
+  await run('click("rtCancel")');
+  await run('key("Enter")');
+  await check('el("btnPlay").title.startsWith("Pause") && el("lcdTime").textContent !== "0:00.000"', "play the highlighted stretch");
+  await run('click("btnStop"); click("btnHome")');
+  await drag(2, 60, body, 8); // Shift
+  await check('el("lcdTime").textContent === "0:00.000" && !q("#binBody .active")', "Shift selects from the playhead");
+  await drag(52, 92, 12);
+  await mouse("mouseMoved", 15, 12, 0);
+  await check('el("wave").style.cursor === "text" && q("#binBody .active")', "drag title to move the piece");
+  await run('click("btnUndo"); click("mixClose")'); // Leave the gap visible after trimming.
+  await drag(3, 42, 12);
+  await mouse("mouseMoved", 15, 12, 0);
+  await check('el("wave").style.cursor === "text"', "drag title handle to trim from zero");
+  await run('click("btnUndo"); click("mixClose")');
+  await mouse("mouseMoved", 3, 12, 0);
+  await check('el("wave").style.cursor === "ew-resize"', "undo restores the title handle");
   await run('window.put = TBHistory.put; TBHistory.put = async () => { throw Error("test write failure"); }; setField(el("tagAlbum"),"New mix title")');
   await until('el("saveState").textContent === "Save failed"');
   await run('TBHistory.put = window.put; setField(el("tagAlbum"),"Recovered mix")');
   await until('el("saveState").textContent === "Saved"');
   await check('TBHistory.list().then(list => list.some(x => x.title === "Recovered mix"))', "autosave reports failure and recovery");
+  await run('window.oldTotal=el("lcdTotal").textContent; click("mixArrange"); setField(el("rtTrack"),"all")');
+  await check('el("dlgRoutine").open && document.querySelectorAll(".rt-link").length === 2 && el("rtApply").textContent.includes("all")', "explicitly arrange the layered demo in sequence");
+  await run('click("rtPause"); click("rtCancel")');
+  await check('oldTotal === el("lcdTotal").textContent && el("btnBefore").ariaPressed === "true"', "cancel preserves the mix and comparison mode");
+  await run('click("mixNew")');
+  await until('!el("mixWelcome").hidden');
+  // Exercise the normal multi-file import path with independent WAV files.
+  await run(`
+    const files = new DataTransfer();
+    for (const [name,hz] of [["First",220],["Second",430]]) {
+      const data = Float32Array.from({length: 5*48000}, (_,i) => .15*Math.sin(i*hz*Math.PI/24000));
+      files.items.add(new File([TBEncode.wav({sampleRate:48000, length:data.length, channels:[data]})], name + ".wav"));
+    }
+    const input = el("mixInput");
+    input.click = () => {input.files = files.files; input.dispatchEvent(new Event("change"))};
+    click("mixMergeFiles");
+    delete input.click;
+  `);
+  await until('el("dlgRoutine").open && el("rtTitle").textContent.includes("Second")');
+  await check('el("rtLength").textContent.includes("0:10.00") && el("rtCut").ariaPressed === "true"', "two files open in order with no gap");
+  await check('el("dlgRoutine").clientWidth >= el("dlgRoutine").scrollWidth && el("rtApply").getBoundingClientRect().bottom < innerHeight', "merge fits compact window");
+  await run('click("rtFixed"); click("rtBlend")');
+  await check('el("rtApply").disabled && !el("rtError").hidden', "no earlier audio for a fixed crossfade");
+  await run('click("rtFixed"); click("rtLoop"); click("rtPlay")');
+  await until('el("rtTime").textContent.includes(":") && el("btnLoop").ariaPressed === "true"');
+  await run('click("rtPause")');
+  await until('el("rtTime").textContent.includes(":") && el("rtLength").textContent.includes("0:10.50")');
+  await run('click("rtCancel")');
+  await check('el("btnLoop").ariaPressed === "false" && el("lcdTotal").textContent.includes("0:10")', "audition changes during a loop, cancel stops playback");
+  await run('click("mixArrange"); q(".rt-name").click(); setField(el("rtOut"), "oops")');
+  await check('el("rtApply").disabled && el("rtPlay").disabled', "invalid section time blocked");
+  await run('setField(el("rtOut"), "0:03"); document.querySelectorAll(".rt-name")[1].click(); setField(el("rtIn"),"2"); q(".rt-link").click(); click("rtFixed"); click("rtBlend")');
+  await check('el("rtInfo").textContent.includes("0:03.00") && el("rtLength").textContent.includes("0:06.00") && !el("rtApply").disabled', "fixed hit after trimming two real files");
+  await run('click("rtPause"); click("rtApply")');
+  await check('!el("dlgRoutine").open && el("lcdTotal").textContent.includes("0:06")', "apply arrangement");
+  await run('click("btnUndo")');
+  await check('el("lcdTotal").textContent.includes("0:10")', "one undo restores both full songs");
+  await run('click("btnRedo"); window.lastWave = null; click("btnShowExport"); setField(el("optFormat"),"wav"); click("btnExport")');
+  await until("!!lastWave");
+  await check(`(async () => {
+    const ctx = new OfflineAudioContext(2,1,48000);
+    const wav = await ctx.decodeAudioData(await lastWave.arrayBuffer()), ch = wav.getChannelData(0);
+    // Check the source on each side away from the export fades. Count upward zero crossings for one second.
+    const frequency = s => ch.subarray(s*48000,(s+1)*48000).reduce((n,x,i,a) => n + (x > 0 && a[i-1] <= 0),0);
+    return wav.length === 6*48000 && ch.subarray(120000,144000).every(v => !v)
+      && Math.abs(frequency(1)-220) <= 1 && Math.abs(frequency(4)-430) <= 1;
+  })()`, "rendered WAV has a half second of silence ending at 0:03");
+  await run('click("mixArrange"); q(".rt-row button:last-child").click()');
+  await check('q(".rt-name").textContent.includes("Second")', "reorder by one position");
+  const [x0, x1, mid] = await run(`(() => { const r=el("rtWave").getBoundingClientRect();
+    return [r.left + .3*r.width, r.left + .8*r.width, r.top + r.height/2]; })()`);
+  await mouse("mousePressed",x0-left,mid-top,1);
+  await mouse("mouseMoved",x1-left,mid-top,1);
+  await mouse("mouseReleased",x1-left,mid-top,0);
+  await check('Math.abs(parseFloat(el("rtIn").value.split(":")[1])-1.5)<.02 && Math.abs(parseFloat(el("rtOut").value.split(":")[1])-4)<.02', "drag to select an excerpt in the merge window");
+  await run('click("rtCancel")');
+  await until('el("saveState").textContent === "Saved"');
+  await check('TBHistory.list().then(list => list.some(x => x.title === "My mix" && x.duration === 6 && x.state.mix.clips[1].at === 3 && x.state.mix.clips[0].b === 2.5))', "History saved transition timing, cancel kept earlier order");
   assert.deepEqual(await run("errors"), []);
   console.log("PASS  editor");
 };

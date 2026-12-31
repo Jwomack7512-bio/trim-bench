@@ -56,7 +56,7 @@
   <header class="toolbar">
     <div class="brand"><svg class="logo"><use href="#i-logo"/></svg><span>Trim Bench</span></div>
     <button class="tbtn" id="btnOpen" title="Open an audio or video file (Ctrl+O)"><svg><use href="#i-open"/></svg><span id="btnOpenLbl">Open file</span></button>
-    <button class="tbtn" id="btnHistory" title="Recordings you worked on before (Ctrl+H)"><svg><use href="#i-clock"/></svg><span>History</span></button>
+    <button class="tbtn" id="btnHistory" title="History, snapshots and portable projects (Ctrl+H)"><svg><use href="#i-clock"/></svg><span>History</span></button>
     <form class="urlbox" id="urlForm" autocomplete="off">
       <svg><use href="#i-link"/></svg>
       <input id="urlInput" type="text" placeholder="Paste a YouTube link" spellcheck="false" aria-label="YouTube link">
@@ -104,9 +104,24 @@
   <!-- the same place in Edit & mix -->
   <section class="sourcebar mixbar mix-only">
     <div class="srcname"><b id="mixName">Edit &amp; mix</b><span class="sub" id="mixSub"></span></div>
+    <nav id="mixFlow" aria-label="Routine workspaces">
+      <button id="flowLibrary" title="Browse energy, sections and key estimates">Library</button>
+      <button id="flowCut" title="Cut the selected clip">Cut</button>
+      <button id="flowArrange" title="Change the running order">Arrange</button>
+      <button id="mixArrange" title="Transitions · choose and blend both sides of a join">Merge songs</button>
+      <button id="flowEffects">Effects</button>
+      <button id="flowPractice">Rehearse</button>
+      <button id="flowExport" title="Check the track or export audio">Finish</button>
+    </nav>
+    <button class="tbtn sm" id="mixForm" title="Choreography, routine length, rehearsal and effects">Form tools</button>
+    <button class="tbtn sm" id="mixCue" title="Drop a cue at the playhead (K)">+ Cue</button>
+    <span id="mixClock" hidden></span>
+    <button id="mixOptions" class="tbtn sm" aria-controls="mixSettings" aria-expanded="false">Options</button>
+    <div id="mixSettings">
     <label class="check" title="Pieces click onto beats, other pieces and the playhead while you drag, trim or split them. Hold Alt to place one freely"><input type="checkbox" id="mixSnap"><span>Snap to beats</span></label>
     <label class="check" title="When you delete or shorten something, the pieces joined to it move up, and pasting makes room for itself. Pieces after an empty stretch stay where they are"><input type="checkbox" id="mixClose"><span>Close gaps</span></label>
     <button class="tbtn sm" id="mixNew" title="Start an empty mix. This one stays in History"><svg><use href="#i-plus"/></svg>New mix</button>
+    </div>
   </section>
 
   <!-- ========================================================= editor -->
@@ -119,10 +134,13 @@
       <div class="welcome mix-only" id="mixWelcome">
         <svg class="big"><use href="#i-layers"/></svg>
         <h1>Mix songs together</h1>
+        <label class="starter">Starting cues <select id="starterTemplate" aria-label="Starting routine template"></select></label>
         <p>Put songs, or pieces of them, on tracks. Where they overlap, one blends into the other, and you can change the volume anywhere.<span class="more"><br>
            Drop files here<span class="online"> or paste a YouTube link above</span>.</span></p>
         <div class="row">
-          <button class="tbtn primary" id="mixAddFiles"><svg><use href="#i-open"/></svg>Add files…</button>
+          <button class="tbtn primary" id="mixMergeFiles"><svg><use href="#i-join"/></svg>Merge songs…</button>
+          <button class="tbtn" id="mixLibraryFiles" title="Bring in songs without placing them on the timeline">Build library…</button>
+          <button class="tbtn" id="mixAddFiles"><svg><use href="#i-open"/></svg>Add files…</button>
           <button class="tbtn" id="mixUse" hidden><svg><use href="#i-layers"/></svg><span></span></button>
           <button class="tbtn" id="mixDemo">Try a demo mix</button>
         </div>
@@ -131,9 +149,10 @@
         <svg class="big"><use href="#i-logo"/></svg>
         <h1>Open a recording</h1>
         <p>Drop an audio or video file here<span class="online"> or paste a YouTube link above</span>.<br>
-           Trim Bench finds songs automatically in long recordings.</p>
+           Drop several files together to merge songs.</p>
         <div class="row">
           <button class="tbtn primary" id="wOpen"><svg><use href="#i-open"/></svg>Open file…</button>
+          <button class="tbtn" id="wMerge"><svg><use href="#i-join"/></svg>Merge songs…</button>
           <button class="tbtn" id="wDemo">Try splitting songs</button>
           <button class="tbtn" id="wMix"><svg><use href="#i-layers"/></svg>Try a demo mix</button>
         </div>
@@ -211,8 +230,9 @@
     <!-- the songs a mix is made of (Edit & mix) -->
     <div class="panel songs bin mix-only">
       <div class="phead">
-        <h2>Songs in this mix <span class="count" id="binCount"></span></h2>
+        <h2>Library <span class="count" id="binCount"></span></h2>
         <div class="pactions">
+          <button class="tbtn sm" id="mixLibrary" title="Import sources without adding them to the timeline">Library only…</button>
           <button class="tbtn sm" id="mixAdd" title="Add audio or video files, several at once if you like (Ctrl+O)"><svg><use href="#i-plus"/></svg>Add files…</button>
         </div>
       </div>
@@ -407,6 +427,7 @@
         <button class="linkbtn" id="btnOpenFolder" hidden title="Show the saved songs in File Explorer"><svg><use href="#i-folder"/></svg>Open folder</button>
       </div>
       <p class="note mix-only" id="mixNote"></p>
+      <p class="note" id="formWarning" role="status" hidden></p>
       <p class="note" id="exportNote" role="status"></p>
     </div>
     <div class="exportrow">
@@ -447,6 +468,263 @@
     <input id="presetName" maxlength="48" required placeholder="Preset name" autocomplete="off">
     <div class="dlgbtns"><button type="button" class="tbtn" id="closePresets">Close</button><button class="tbtn primary">Save preset</button></div>
   </form>
+</dialog>
+<dialog id="dlgStage" aria-label="Competition player">
+  <div id="stageScreen">
+    <div id="stageBar"><b>Competition</b><button class="tbtn sm" id="stageClose">Exit player</button></div>
+    <h2 id="stageName"></h2>
+    <div id="stageTime"></div>
+    <progress id="stageProgress" max="1" value="0"></progress>
+    <p id="stageLeft"></p>
+    <button id="stageGo" class="tbtn primary">Start</button>
+    <button id="stageHold" class="tbtn" hidden>Hold to stop</button>
+    <p id="stageState" role="status">Ready</p>
+  </div>
+</dialog>
+<dialog id="dlgForm" class="dlg wide" aria-labelledby="formHeading">
+  <div class="rt-top"><h3 id="formHeading">Form tools</h3><span class="spacer"></span><span id="formClock"></span></div>
+  <div class="form-inner">
+    <div class="form-tabs" role="group" aria-label="Form tools">
+      <button data-form="formCues">Cues &amp; time</button><button data-form="formMap">Energy</button><button data-form="formFit">Fit time</button>
+      <button data-form="formFinish">Effects</button><button data-form="formPractice">Practice</button>
+      <button data-form="formVideo">Video</button><button data-form="formStage">Competition</button>
+    </div>
+    <section id="formCues">
+      <div class="rt-line">
+        <label>Target <input type="text" id="formTarget" placeholder="1:30"></label>
+        <label><input type="checkbox" id="formWarn">Warn if over</label>
+        <label><input type="checkbox" id="formCounts">Show eight-counts</label>
+        <button class="tbtn sm" id="formSet">Set</button>
+      </div>
+      <h4>Choreography</h4>
+      <div class="rt-line">
+        <label>Template <select id="cueTemplate"></select></label>
+        <button class="tbtn sm" id="cueUse">Add starting cues</button>
+        <span class="hint">Adds editable markers across the current mix.</span>
+      </div>
+      <div class="rt-line">
+        <input type="text" id="cueName" placeholder="Side kick" aria-label="Cue name" maxlength="60" list="cueIdeas">
+        <datalist id="cueIdeas"><option>Kick</option><option>Punch</option><option>Jump</option><option>Release</option><option>Final pose</option></datalist>
+        <input type="text" id="cueAt" aria-label="Cue time">
+        <select id="cueMode" aria-label="Cue behavior"><option value="music">Follow music</option><option value="lock">Lock hit</option><option value="time">Fixed time</option></select>
+        <label><input type="checkbox" id="cueCount">Count 1</label>
+        <button class="tbtn primary sm" id="cueAdd">Add cue</button>
+      </div>
+      <div id="cueList"></div>
+      <p class="hint">Press K while playing to mark a move. Lock a hit to protect its time, or set Count 1 to restart the count at the nearest beat. Zoom in to see counts.</p>
+    </section>
+    <section id="formMap" hidden>
+      <div class="rt-line">
+        <label>Energy <select id="mapSource"></select></label>
+        <button class="tbtn sm" id="mapKeys">Analyze keys</button>
+        <button class="linkbtn" id="mapImport">Add to library…</button>
+      </div>
+      <p class="hint" id="mapHarmony"></p>
+      <div class="energy-display">
+        <canvas id="mapGraph" aria-label="Relative energy. Choose a section below to hear it."></canvas>
+        <div class="energy-scale"><span>Quiet</span><span>Build</span><span>Power</span></div>
+      </div>
+      <div id="mapList" class="studio-list" aria-label="Suggested sections"></div>
+      <div class="rt-line">
+        <label>From <input id="mapFrom" type="text" class="stamp"></label>
+        <label>To <input id="mapTo" class="stamp" type="text"></label>
+        <input id="mapLabel" type="text" list="mapIdeas" placeholder="Section name" aria-label="Section name" maxlength="60">
+        <datalist id="mapIdeas"><option>Opening</option><option>Build</option><option>Power sequence</option><option>Controlled movement</option><option>Final attack</option><option>Intro</option><option>Verse</option><option>Chorus</option><option>Drop</option><option>Ending</option></datalist>
+      </div>
+      <div class="rt-line">
+        <button id="mapPlay" class="tbtn sm">Listen</button>
+        <button id="mapKeep" class="tbtn primary sm">Add cue</button>
+        <span class="hint">Suggestions are estimates. Adjust the name or timing by ear.</span>
+      </div>
+    </section>
+    <section id="formFit" hidden>
+      <div class="rt-line">
+        <label>Target <input type="text" id="fitTarget" class="stamp" placeholder="1:30"></label>
+        <button class="tbtn primary sm" id="fitFind">Find edits</button>
+        <span id="fitDiff" class="hint"></span>
+      </div>
+      <p class="hint">Only exact fits that preserve locked hits are offered. Compare the change before applying.</p>
+      <div id="fitChoices" class="studio-list"></div>
+      <div class="rt-line" id="fitActions" hidden>
+        <button id="fitBefore" class="tbtn sm">Hear original</button>
+        <button id="fitAfter" class="tbtn sm">Hear edit</button>
+        <button id="fitApply" class="tbtn primary sm">Apply fit</button>
+      </div>
+    </section>
+    <section id="formVideo" hidden>
+      <div class="rt-line">
+        <button class="tbtn sm" id="videoChoose">Choose video…</button>
+        <input type="file" id="videoInput" accept="video/*" hidden>
+        <span id="videoName" class="hint"></span>
+      </div>
+      <div id="videoTools" hidden>
+        <video id="videoPlayer" muted playsinline preload="metadata" aria-label="Muted rehearsal video"></video>
+        <input id="videoSeek" type="range" min="0" max="1" step=".001" aria-label="Video position">
+        <div class="rt-line">
+          <button class="tbtn sm" id="videoPrev" title="Previous frame">−1 frame</button>
+          <button class="tbtn sm" id="videoNext" title="Next frame">+1 frame</button>
+          <label>FPS <select id="videoFPS"><option>24</option><option>25</option><option selected>30</option><option>50</option><option>60</option></select></label>
+          <span id="videoClock"></span>
+        </div>
+        <div class="rt-line">
+          <label>Offset <input id="videoOffset" type="number" step=".001"> s</label>
+          <select id="videoCue" aria-label="Music position to align"></select>
+          <button class="tbtn sm" id="videoAlign">Align frame</button>
+          <button class="tbtn sm" id="videoMark">Mark move</button>
+          <input type="text" id="videoMove" placeholder="Kick" aria-label="Movement name" maxlength="60">
+        </div>
+        <div class="rt-line">
+          <label>From <input id="videoFrom" type="text" class="stamp"></label>
+          <label>To <input id="videoTo" type="text" class="stamp"></label>
+          <select id="videoSpeed" aria-label="Rehearsal speed"><option value=".5">50%</option><option value=".75">75%</option><option value="1" selected>100%</option></select>
+          <label><input type="checkbox" id="videoLoop">Loop</label>
+          <button class="tbtn primary sm" id="videoPlay">Play range</button>
+        </div>
+      </div>
+      <p class="hint">Align the current frame with the start or a cue. Offset is the video time at music zero. Frame steps use your chosen FPS. Camera audio stays muted.</p>
+    </section>
+    <section id="formStage" hidden>
+      <h4>Check the competition track</h4>
+      <div class="rt-line">
+        <button id="stageCheck" class="tbtn sm">Check mix</button>
+        <button id="stageExport" class="tbtn sm">Export mix…</button>
+        <button id="stageFile" class="tbtn sm">Check exported file…</button>
+        <input type="file" accept="audio/*" id="stageInput" hidden>
+        <button id="stageStop" class="linkbtn" hidden>Stop</button>
+      </div>
+      <p id="stageReport" class="hint">Check both channels for sample peaks, silence of 0.45 seconds or longer and abrupt edges.</p>
+      <div id="stageIssues" class="studio-list"></div>
+      <h4>Competition player</h4>
+      <p class="hint">Preload the complete mix at normal speed. Check the sound device before performing. Hold Stop for 1.2 seconds to prevent accidental taps.</p>
+      <div class="rt-line">
+        <button id="stageLoad" class="tbtn primary">Prepare mix</button>
+        <button class="tbtn" id="stageOpen" hidden>Open player</button>
+      </div>
+    </section>
+    <section id="formPractice" hidden>
+      <h4>Rehearse a section</h4>
+      <div class="rt-line">
+        <label>From <select id="prStart"></select></label>
+        <label>To <select id="prEnd"></select></label>
+      </div>
+      <div class="rt-line">
+        <label>Speed <select id="prSpeed"><option value=".5">50%</option><option value=".75" selected>75%</option><option value=".9">90%</option><option value="1">100%</option><option value="1.1">110%</option></select></label>
+        <label>Lead-in <select id="prLead"><option value="0">None</option><option value="1">1 s</option><option value="2">2 s</option><option value="4">4 s</option></select></label>
+        <label>Count-in <select id="prClicks"><option value="0">None</option><option value="4">4 beats</option><option value="8">8 beats</option></select></label>
+        <label><input type="checkbox" id="prLoop" checked>Loop</label>
+      </div>
+      <p class="hint">Speed keeps the original pitch. The count-in plays once before you start. Practice settings stay out of your export.</p>
+      <div class="rt-line"><button class="tbtn primary" id="prPlay">Start practice</button><span id="prTime"></span></div>
+    </section>
+    <section id="formFinish" hidden>
+      <h4>Place an effect</h4>
+      <div class="rt-line"><select id="fxChoice" aria-label="Effect"></select>
+        <label>At <select id="fxAt"></select></label>
+      </div>
+      <div class="rt-line">
+        <label>Gain <input type="number" id="fxGain" min="-36" max="12" value="-6"> dB</label>
+        <label>Fade out <input type="number" min="0" max="5" step="0.05" value="0.1" id="fxFade"> s</label>
+        <button class="tbtn" id="fxTry">Listen</button><button class="tbtn primary" id="fxAdd">Add to track</button>
+      </div>
+      <p class="hint">Import a custom sound with Library only. A riser ends at the cue. Other sounds start there.</p>
+      <h4>Finish the routine</h4>
+      <div class="rt-line">
+        <select id="endKind" aria-label="Ending"><option value="fade">Fade out</option><option value="stop">Stop at playhead</option><option value="hold">Hold tail</option><option value="hit">Final impact</option><option value="clear">Clear final fade</option></select>
+        <label>Length <input type="number" id="endLength" min="0.1" max="10" step="0.1" value="1.5"> s</label>
+        <button class="tbtn" id="endTry">Play ending</button>
+        <button class="tbtn primary" id="endApply">Apply ending</button>
+        <button class="tbtn" id="formScan">Check peaks</button>
+      </div>
+      <p id="endInfo" class="hint"></p>
+    </section>
+    <p id="formMsg" class="note" role="status"></p>
+  </div>
+  <div class="rt-bottom"><button class="tbtn" id="formUndo">Undo</button><span class="spacer"></span><button class="tbtn" id="formDone">Done</button></div>
+</dialog>
+<dialog id="dlgRoutine" class="dlg routine" aria-labelledby="routineTitle">
+  <div class="rt-top">
+    <h3 id="routineTitle">Merge songs</h3>
+    <select id="rtTrack" aria-label="Pieces to arrange"></select>
+    <span class="spacer"></span><span id="rtLength" aria-live="polite"></span>
+  </div>
+  <div class="rt-body">
+    <div class="rt-left">
+      <b>Running order</b>
+      <div class="rt-source"><select id="rtSource" aria-label="Library song"></select><button class="tbtn sm" id="rtAdd">Append</button></div>
+      <div id="rtOrder" aria-label="Songs and transitions"></div>
+      <button class="linkbtn" id="rtCloseGaps">Close all gaps</button>
+    </div>
+    <div class="rt-right">
+      <b id="rtTitle"></b>
+      <div id="rtSoloControls" class="rt-line" hidden>
+        <label>Clip <select id="rtSoloPiece"></select></label>
+        <button class="linkbtn" id="rtOrderView">Show running order</button>
+      </div>
+      <div class="rt-line" id="rtViews" hidden>
+        <div class="seg" role="group" aria-label="Transition view">
+          <button id="rtPairView">Both songs</button><button id="rtMixView">Overlap</button>
+        </div>
+        <span class="spacer"></span>
+        <label id="rtStepLabel">Nudge
+          <select id="rtStep"><option value="0.01">10 ms</option><option value="0.1" selected>100 ms</option><option value="beat">1 beat</option></select>
+        </label>
+      </div>
+      <div id="rtPair" hidden></div>
+      <template id="rtSide">
+        <section class="rt-side">
+          <div><b></b><button class="tbtn sm rt-solo"></button></div>
+          <div class="rt-display"><canvas></canvas><span hidden></span></div>
+          <div class="rt-edge">
+            <label><span></span><input type="text" spellcheck="false"></label>
+            <button class="tbtn sm">−</button><button class="tbtn sm">+</button>
+          </div>
+          <label class="rt-level">Level<input type="range" min="-24" max="12" step="0.5" title="Double-click for 0 dB"><output></output></label>
+        </section>
+      </template>
+      <div class="rt-display"><canvas id="rtWave" aria-label="Selected audio"></canvas><span id="rtCursor" hidden></span></div>
+      <div id="rtTrim">
+        <div class="rt-line">
+          <label>Start <input id="rtIn" type="text" spellcheck="false"></label>
+          <label>End <input id="rtOut" type="text" spellcheck="false"></label>
+          <button class="linkbtn" id="rtFull">Full song</button>
+          <button class="linkbtn" id="rtMark" hidden>Use highlight</button>
+        </div>
+        <p class="hint">Drag across the waveform to keep a section. Drag either edge to adjust it. Choose a transition between songs in the running order.</p>
+        <div class="rt-line"><button id="rtCopy" class="tbtn sm">Duplicate</button><button id="rtRemove" class="tbtn sm">Remove from order</button></div>
+      </div>
+      <div id="rtJoin">
+        <div class="seg wide" role="group" aria-label="Transition style">
+          <button id="rtCut">Hard cut</button><button id="rtBlend">Crossfade</button><button id="rtPause">Pause &amp; hit</button>
+        </div>
+        <div class="rt-line">
+          <label>Length <select id="rtSeconds" aria-label="Transition length"></select></label>
+          <label class="check"><input type="checkbox" id="rtFixed">Keep hit time <span id="rtAnchor"></span></label>
+        </div>
+        <p id="rtInfo" class="hint"></p>
+        <div class="rt-line">
+          <button class="tbtn sm" id="rtSmart">Smart Merge</button>
+          <select id="rtSuggestion" aria-label="Compare joins" hidden></select>
+          <label class="check" id="rtTempoLabel" hidden><input type="checkbox" id="rtTempo"><span id="rtTempoText"></span></label>
+        </div>
+        <p id="rtSmartNote" class="hint" role="status" hidden></p>
+      </div>
+      <div id="rtError" role="alert" hidden></div>
+      <div class="rt-line rt-play">
+        <button class="tbtn" id="rtPlay">Preview together</button>
+        <select id="rtFocus" aria-label="Preview focus" title="Estimated separation for listening only">
+          <option value="">Full sound</option><option value="drums">Drum focus</option><option value="bass">Bass focus</option>
+        </select>
+        <label class="check"><input type="checkbox" id="rtLoop">Loop</label>
+        <span id="rtTime"></span>
+      </div>
+    </div>
+  </div>
+  <div class="rt-bottom">
+    <label class="check"><input type="checkbox" id="rtMatch">Match volume across mix</label>
+    <span class="spacer"></span>
+    <button class="tbtn" id="rtCancel">Cancel</button>
+    <button class="tbtn primary" id="rtApply">Apply to mix</button>
+  </div>
 </dialog>
 <dialog id="dlgTracklist" class="dlg">
   <form method="dialog">
@@ -496,7 +774,8 @@
       <div><kbd>M</kbd><span>Merge the checked songs, or this one and the next (keeps the gap)</span></div>
       <div><kbd>J</kbd><span>Join the checked songs, or this one and the next (leaves out the gap)</span></div>
       <div><kbd>Delete</kbd><span>Remove the selected song or section</span></div>
-      <div><kbd>Ctrl+H</kbd><span>History</span></div>
+      <div><kbd>Ctrl+H</kbd><span>History and projects</span></div>
+      <div><kbd>Ctrl+S</kbd><span>Save portable mix project</span></div>
       <div><kbd>+</kbd> <kbd>−</kbd><span>Zoom in / out</span></div>
       <div><kbd>Z</kbd> <kbd>F</kbd><span>Zoom to song / show everything</span></div>
       <div><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd><span>Undo / redo</span></div>
@@ -508,6 +787,7 @@
     </div>
     <h4>In Edit &amp; mix</h4>
     <div class="keys">
+      <div><kbd>K</kbd><span>Mark a choreography cue at the playhead</span></div>
       <div><kbd>S</kbd><span>Split the piece at the playhead</span></div>
       <div><kbd>J</kbd><span>Smoother join; again for the next best</span></div>
       <div><kbd>[</kbd> <kbd>]</kbd><span>Start / end the piece at the playhead</span></div>
@@ -517,7 +797,9 @@
       <div><kbd>,</kbd> <kbd>.</kbd><span>Move a piece 10 ms (Shift: 100 ms)</span></div>
       <div><kbd>Enter</kbd><span>Play from the piece, or the marked stretch</span></div>
       <div><kbd>Ctrl+Click</kbd> <kbd>Ctrl+A</kbd><span>Select several / all</span></div>
-      <div><kbd>Shift+Drag</kbd><span>Mark a stretch of a track</span></div>
+      <div><kbd>Drag</kbd><span>Seek with the playhead or time ruler</span></div>
+      <div><kbd>Drag</kbd><span>Highlight on the waveform, move by the title, trim at its ends</span></div>
+      <div><kbd>Shift+Drag</kbd><span>Highlight from anywhere, even the playhead</span></div>
       <div><kbd>Alt+Drag</kbd><span>Place freely, without snapping</span></div>
       <div><kbd>Alt+Scroll</kbd><span>Scroll up and down the tracks</span></div>
     </div>
@@ -525,10 +807,26 @@
   </form>
 </dialog>
 
+<input type="file" id="projectInput" accept=".trimbench" hidden>
+<dialog id="dlgSnapshot" class="dlg" aria-labelledby="snapshotTitle">
+  <form id="snapshotForm">
+    <h3 id="snapshotTitle">Save snapshot</h3>
+    <label>Version name <input id="snapshotName" type="text" maxlength="90" required placeholder="e.g. Faster opening" autofocus></label>
+    <p class="hint">Snapshots stay in local History until removed. Opening one creates a working copy.</p>
+    <p id="snapshotError" role="alert" hidden></p>
+    <div class="dlgbtns"><button type="button" id="snapshotCancel" class="tbtn">Cancel</button><button type="submit" id="snapshotSave" class="tbtn primary">Save</button></div>
+  </form>
+</dialog>
 <dialog id="dlgHistory" class="dlg wide">
   <form method="dialog">
     <div class="h2row"><h3>History</h3><input id="historySearch" class="hsearch" type="search" placeholder="Search titles and albums" spellcheck="false"></div>
-    <p class="hint">Everything you've opened, with its cuts, titles and tags as you left them. Open one to keep working on it or export it again. Stored on this computer only.</p>
+    <div class="rt-line">
+      <button class="tbtn sm" type="button" id="projectOpen">Open project…</button>
+      <button class="tbtn sm" type="button" id="projectSave">Save project</button>
+      <label class="check" id="projectVideoLabel" hidden><input type="checkbox" id="projectVideo">Include video</label>
+      <button class="tbtn sm" type="button" id="snapshotNew">Save snapshot…</button>
+    </div>
+    <p class="hint" id="projectHint"></p>
     <ul class="hlist" id="historyList"></ul>
     <p class="tableempty" id="historyEmpty" hidden></p>
     <div class="dlgbtns">
@@ -541,7 +839,7 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 3.0</h3>
+    <h3>Trim Bench 4.0</h3>
     <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, adjust how they sound, and export each song as its own tagged file. Or layer songs in Edit &amp; mix and blend them into one.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>
@@ -557,6 +855,13 @@
 <script src="formats.js"></script>
 <script src="dsp.js"></script>
 <script src="mix.js"></script>
+<script src="project.js"></script>
+<script src="forms.js"></script>
+<script src="studio.js"></script>
+<script src="studioview.js"></script>
+<script src="rehearsal.js"></script>
+<script src="formview.js"></script>
+<script src="routine.js"></script>
 <script src="mixview.js"></script>
 <script src="app.js"></script>
 </body>

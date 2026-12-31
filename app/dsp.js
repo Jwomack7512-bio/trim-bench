@@ -524,7 +524,7 @@ self.onmessage = (ev) => {
   // Lifts (or lowers) the drums and the bass line, each by its own number of dB. Neither can be told apart cleanly,
   // so a little of everything else moves along.
   const LIFT_SEC = 0.085; // longer frames, to keep low notes apart
-  function lifter(sr, start, total, drums, bline) {
+  function lifter(sr, start, total, drums, bline, focus) {
     const N = frameSize(sr, LIFT_SEC), K = N / 2 + 1, hz = sr / N, up = dbToGain(drums) - 1, low = dbToGain(bline) - 1;
     const ramp = (a, b) => Float64Array.from({ length: K }, (_, k) => 0.5 - 0.5 * Math.cos(Math.PI * clamp((k * hz - a) / (b - a), 0, 1)));
     const high = ramp(150, 300), bass = ramp(200, 130), k0 = Math.max(1, Math.round(35 / hz)), k1 = Math.max(k0, Math.round(117 / hz)), k2 = Math.max(k1, Math.round(164 / hz));
@@ -533,7 +533,7 @@ self.onmessage = (ev) => {
     return weighed(N, start, total, (at, held, spread, g) => {
       const x = at(0);
       let ease = 0;
-      if (low) {
+      if (low || focus === "bass") {
         // A kick is a sudden jump in the lowest notes that sweeps across many of them at once; a plucked note stays
         // narrow. The bass line eases off until the kick has died away.
         const deep = (j) => { const p = at(j); let s = 1e-9; for (let k = k0; k <= k1; k++) s += p[k]; return s; };
@@ -547,12 +547,15 @@ self.onmessage = (ev) => {
       }
       for (let k = 0; k < K; k++) {
         let m = 1;
-        if (up) {
+        if (up || focus === "drums") {
           // Drums come suddenly and spread over many pitches. Low down a kick looks like a note, so there only
           // suddenness counts.
           const h = held[k], p = spread[k], r = Math.max(0, Math.sqrt(x[k]) - Math.sqrt(h)), q = r * r;
-          m += up * (high[k] * p / (p + h + 1e-12) + (1 - high[k]) * q / (q + h + 1e-12));
+          const attack = high[k] * p / (p + h + 1e-12) + (1 - high[k]) * q / (q + h + 1e-12);
+          if (focus === "drums") { g[k] = (1 + up) * attack; continue; }
+          m += up * attack;
         }
+        if (focus === "bass") { g[k] = (1 + low) * bass[k] * (1 - ease); continue; }
         if (low) m += low * bass[k] * (1 - ease);
         g[k] = Math.max(0, m);
       }
@@ -780,7 +783,7 @@ self.onmessage = (ev) => {
 
   /* --------------------------------------------------------- all of them */
   // cfg: { nr 0..100, noise (from Noise), hum Hz, drums, bline (dB), speed, pitch (semitones), bass, mid, high (dB) }, all optional
-  const hasFilters = (c) => !!(c && ((c.nr && c.noise) || c.hum || c.drums || c.bline || c.bass || c.mid || c.high));
+  const hasFilters = (c) => !!(c && ((c.nr && c.noise) || c.hum || c.focus || c.drums || c.bline || c.bass || c.mid || c.high));
   // the settings of a song, section or piece that need effects, as such a cfg, or null
   const EFFECTS = ["nr", "hum", "drums", "bline", "speed", "pitch", "bass", "mid", "high"];
   function effects(fx) {
@@ -793,7 +796,7 @@ self.onmessage = (ev) => {
   // Which input to start from to get the output at `off` right: the effects need a moment to settle first.
   function chainFrom(cfg, sr, off) {
     if (!off) return 0;
-    const warm = (cfg.nr && cfg.noise ? 1.5 : 0) + (cfg.hum ? 0.7 : 0) + (cfg.drums || cfg.bline ? 0.7 : 0) + (hasSpeed(cfg) ? 0.6 : 0) + 0.2;
+    const warm = (cfg.nr && cfg.noise ? 1.5 : 0) + (cfg.hum ? 0.7 : 0) + (cfg.drums || cfg.bline || cfg.focus ? 0.7 : 0) + (hasSpeed(cfg) ? 0.6 : 0) + 0.2;
     return Math.max(0, Math.floor((off * (cfg.speed || 1) - warm * sr) / 4096) * 4096);
   }
   class Chain {
@@ -809,7 +812,7 @@ self.onmessage = (ev) => {
         const one = [];
         if (cfg.nr && cfg.noise) one.push(denoiser(sr, from, n, cfg.noise, cfg.nr / 100));
         if (cfg.hum) { const f = []; for (let k = 1; k <= 10 && cfg.hum * k < sr * 0.45; k++) f.push(notch(sr, cfg.hum * k)); one.push(this.filters(f)); }
-        if (cfg.drums || cfg.bline) one.push(lifter(sr, from, n, cfg.drums || 0, cfg.bline || 0));
+        if (cfg.drums || cfg.bline || cfg.focus) one.push(lifter(sr, from, n, cfg.drums || 0, cfg.bline || 0, cfg.focus));
         if (sp) one.push(new SpeedPitch(sr, from, n, outN, speed, cfg.pitch || 0));
         const tone = ["bass", "mid", "high"].filter((k) => cfg[k]).map((k) => toneFilter(k, sr, TONE[k] * move, cfg[k]));
         if (tone.length) one.push(this.filters(tone));

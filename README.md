@@ -1,4 +1,6 @@
-# Trim Bench 3.0
+# Trim Bench 4.0
+
+Build a karate form soundtrack from several songs. [Merge songs](#merge-songs-for-a-routine) lets you hear both sides of each cut and adjust the transition. Use [Form tools](#form-tools) to lock hits to movements, fit a time limit and rehearse with video.
 
 Cut music out of long recordings. Open a file or paste a YouTube link, let Trim Bench find the songs, check the cuts, and export each song as its own tagged MP3, M4A, FLAC or WAV. Or layer songs on a timeline and blend them into one mix. Everything except fetching YouTube links works offline.
 
@@ -111,6 +113,98 @@ Use this to keep one part of a recording, or to stitch several parts together in
 
 Every join gets a short click-free taper, or a crossfade if you choose one in the **Sound** tab. To choose how each join blends, press *Send to mix* and go on in Edit & mix.
 
+## Merge songs for a routine
+
+In **Edit & mix** use **Library** to find sections, **Cut** for a full-width waveform, **Arrange** to change the running order, and **Merge songs** to fine-tune transitions. **Effects**, **Rehearse** and **Finish** open the relevant page of Form tools. Export remains available in the top toolbar. Smaller windows put snap, gap and new mix controls in **Options**.
+
+1. Click **Merge songs…** on the start screen and select several files. You can also drop them together onto the empty start screen. If they're already in **Edit & mix**, click **Merge songs** above the timeline.
+2. Click a song in **Running order**. Drag across its waveform to keep the section you want, adjust either edge, or type exact start and end times relative to the source song. **Play section** auditions your choice. Use the arrows to reorder songs. Each transition stays in its position in the list.
+3. Click the control between two songs. Use **Both songs** to set where A ends and B starts. Choose **Hard cut**, **Crossfade** or **Pause & hit** and a length. Turn on **Loop** and click **Preview together**. Change styles while it plays to compare them. The mix duration at the top reflects the current edit.
+4. Click **Apply to mix**, then **Export → Export mix** to save a single audio file. The pieces remain editable. One Undo restores the original arrangement. **Cancel** discards the draft and keeps the files you imported.
+
+For a kick at 0:32, start with the incoming song's desired beat at 0:32. Turn on **Keep hit time** while comparing transitions. A half-second pause cuts the outgoing song at 0:31.5. A one-second crossfade brings in the preceding second of the incoming recording at 0:31 and reaches full level at 0:32. Select a later start in the incoming song if there is no earlier audio available. This holds the hit while editing that join. Later edits elsewhere can still move it.
+
+- A normal crossfade overlaps the two excerpts and reduces the total time. A normal pause adds time. The maximum crossfade is half the shorter excerpt. Choosing a transition replaces any manual fades on the two ends involved.
+- If you highlighted part of one timeline clip, open **Merge songs** and choose **Use highlight**. **Full song** restores the source section. To add more files, apply your edits first, use **Add files…**, then reopen the running order.
+- For layers, choose one track to edit and keep the others in place. **All tracks in sequence** puts every piece in start-time order on one track, replacing the layered arrangement when you confirm. Preview includes other audible tracks. **Match volume across mix** affects the entire mix.
+
+### Listen to both sides of a cut
+
+Use **Last 5 s** to hear the end of A alone and **First 5 s** for the beginning of B. A shorter section plays in full. Click or drag on each waveform, or enter the **Exit** and **Entry** times relative to the start of each song. Short vertical marks show detected beats. Use **Nudge** to move either point by 10 ms, 100 ms or one nearby beat with the − and + buttons. Turn off **Keep hit time** to edit the cut points.
+
+Set each **Level** independently. Double-click a slider to return to 0 dB. **Preview together** plays the actual transition with other audible layers. Adjusting the cuts or levels restarts the preview with your changes. Switch to **Overlap** to see exactly how the two clips meet on the timeline. A nudge that would disturb a locked cue or shorten a crossfade is rejected.
+
+Choose **Drum focus** to listen for transients or **Bass focus** to compare low notes. These filters estimate what belongs to each part. Other sounds can bleed through. Return to **Full sound** to judge the transition. The focused sound is only for preview.
+
+### Keep a version or move to another computer
+
+In **Edit & mix**, open **History** (Ctrl+H) after applying edits.
+
+- **Save snapshot…** keeps a named version, such as “Before shortening the opening”. **Open copy** creates an editable mix and leaves the snapshot intact. Rename or remove versions in History. The snapshot shares audio kept on this computer. If History cannot store a source, use a portable project instead.
+- **Save project** (Ctrl+S) downloads a single **.trimbench** file containing the current mix, its full library of original recordings, effects, cues, tags, levels and timing. The file can be much larger than the finished track. A built-in demo is regenerated on open. Separate snapshots and the undo stack stay out of the file.
+- The video name and offset travel with the project. The video itself stays local by default. To take it with you, check **Include video** in History before using **Save project**. This includes the complete original video file with its audio. Ctrl+S always leaves out the video.
+- On another computer, open Trim Bench 4.0, choose **History → Open project…** and select the file. It opens as a new mix. Keep the project file as a backup. To play the routine in a regular music player use **Export → Export mix**.
+
+### Build from a library
+
+In **Edit & mix**, use **Build library…** or **Library only…** to load songs without putting the full recordings on the timeline. Click **Excerpt** beside a source, listen, and drag to keep the section you want. **Append** picks another source from the dropdown. **Duplicate** repeats a chorus and **Remove from order** leaves its source in the library. Move a row with the arrows, drag it onto another row, or focus its title and press Alt + Up or Down. **Close all gaps** removes pauses while retaining overlaps.
+
+Use **⇄** on a visible timeline join or right-click a piece and choose **Edit transition…**. To arrange just a few pieces across different tracks, Ctrl-click them, right-click the selection, and choose **Arrange selected in sequence…**. They go to their own track starting at the earliest selected time. The other layers keep their positions.
+
+### Compare transitions with Smart Merge
+
+At a join, select **Smart Merge**, then compare **Original** with the alternatives in the dropdown. A steady pulse lets the app try beat-aligned cuts, estimated eight-count boundaries and blends. With an uncertain pulse, compare quieter cuts or similar sounds by ear. Tempo, phrase boundaries and the first beat are estimates. A beat near a cut can be more useful than the top-ranked suggestion.
+
+Smart Merge level-matches previews. Check **Match volume across mix** to retain loudness matching for export. Where the tempos are close enough, **Match tempo** offers a pitch-preserving speed change for the incoming clip. Check the suggested speed and total time before accepting. The app considers half-time and double-time, skips changes over 25% faster or 20% slower, and filters out changes that conflict with locked hits.
+
+## Form tools
+
+Open **Edit & mix → Form tools** with music on the timeline. Changes to the mix are undoable.
+
+### Cues and time
+
+Choose starting cues on the empty Edit & mix screen before importing your music or use **Form tools → Cues & time → Add starting cues** for an existing routine. Traditional, Creative, Extreme and Weapons place suggested moves at different points across the current duration. Edit each time and name, then lock the hits that have to stay put. Templates add fixed times, so review them after major cuts.
+
+- Press **K** or **+ Cue** during playback. Open **Cues & time** to name the cue or click its time to jump back. You can also enter an exact time when adding a cue.
+- **Follow music** attaches a cue to a position in an audible clip. Select the desired clip first when layers overlap. If you remove that part, its unlocked cue stays at the last known time. **Fixed time** stays on the routine clock even if the music moves.
+- **Lock hit** protects the position of the selected musical moment. For example, lock a side kick at 0:32 and a final pose at 0:58. An edit that would shift or cut away either moment is blocked. Unlock the cue to make that change. This protects timing only. Check volume, fades, mute and solo separately.
+- Enter a **Target** such as 1:30, optionally enable **Warn if over** and **Show eight-counts**, then click **Set**. Clear the target and press Set to remove it. The clock uses audible duration, including pauses, speed changes and overlapping layers.
+- Zoom in for eight-counts on a steady beat. **Count 1** restarts the sequence at the beat closest to a cue. Use it to align the first count to your choreography. Cue names and counts are visual aids.
+
+### Practice
+
+Choose a start and end from the cue list, playhead or routine boundaries. Practice at 50%, 75%, 90%, 100% or 110% speed without changing the pitch. Optionally loop the section, include the preceding music and play a four- or eight-beat count-in once. When no reliable pulse is available the count-in uses 120 BPM before the practice speed adjustment. Longer loops may briefly pause while restarting. These settings never change the export.
+
+### Energy and musical key
+
+**Library** opens the energy map. The thin strip under the timeline overview also shows intensity. Blue marks quieter passages, green marks medium intensity and orange marks peaks. The curve estimates relative energy from the recording levels, timing, clip and track gains, fades and overlaps. The finished render may differ after processing.
+
+Choose the whole routine or an individual continuous song. Click a section, refine its times and name, then **Listen**. Use **Save excerpt** on a source or **Add cue** at the selected start in the routine. Suggested labels such as chorus or drop come from changes in volume, beat timing and repeated patterns. Treat them as starting points.
+
+**Analyze keys** compares up to the first 90 seconds of each continuous source before pitch edits. Pick a song for its estimated key, confidence and suggested pairings. Click the button again to cancel. The original recordings remain unchanged.
+
+### Fit competition time
+
+Use **Form tools → Fit time**, enter a target such as 1:30 and click **Find edits**. Compare the original with a proposed change, then **Apply fit**. The target and edits are undoable together. Depending on available material, suggestions can reduce gaps, extend crossfades, remove a matching repeated passage, sustain the ending up to 10 seconds, or change tempo while preserving pitch. Tempo suggestions stay within 80–125% of the current speed. Locked hits, competing layers or insufficient audio may leave no exact option.
+
+### Video rehearsal
+
+Open **Form tools → Video** and choose a local recording. Scrub to a movement and use the frame buttons to refine the position. Select the actual frame rate for approximate stepping. Pick the matching music cue and press **Align frame**. Offset is the video time at the start of the music and may be negative. **Mark move** adds a locked hit where music is available, or a time marker in silence.
+
+Choose the start and end in music time, speed and loop setting. The muted player follows the music clock. Browser seeking and variable frame rates can affect accuracy. The video is never mixed into an audio export. History tries to keep local videos up to 400 MB each. Relink the original if unavailable.
+
+### Effects and ending
+
+Pick an impact, drum, riser, sweep, sword swing, cinematic boom, thunder, whoosh or a source from the library. Use **Listen**, adjust gain and fade, and place the sound at a cue or the playhead. Risers end at the chosen time. Other sounds start there. Effects get a separate track. The Listen button previews up to ten seconds of a library source. **Check peaks** scans the rendered stereo mix for the highest sample level before encoding.
+
+Set the playhead before opening Form tools for **Stop at playhead**. This trims every track, including muted layers. A final fade applies to the whole mix. **Hold tail** repeats and fades a short slice of the actual ending. **Final impact** adds a hit at the end. Check the resulting clock, listen with **Play ending**, and undo if needed. Export a single file with **Export → Export mix**.
+
+### Competition checks and playback
+
+Open **Finish**. **Check mix** scans both channels of the rendered audio for sample clipping, silence of at least 0.45 seconds and sudden starts or stops. Listen to flagged sections or click a timestamp to jump into the editor. **Accept** dismisses an intentional pause or stop for this check. **Check exported file** lets you inspect a saved WAV, MP3 or another format that the browser can decode. These are sample checks, not a true-peak measurement.
+
+Use **Prepare mix** to load the whole mix at performance speed, then **Open player**. Full-screen mode depends on the browser. Tap **Start** once. Hold **Stop** or the **S** key for 1.2 seconds to end playback. The player supports preloading routines up to 15 minutes, subject to device memory. Check the sound system in advance and bring an exported backup.
+
 ## Edit & mix
 
 A timeline with tracks, for putting songs and pieces of songs together without anyone noticing the joins. It has a tab of its own, so nothing changes for you if you only split songs. *Try a demo mix* builds one to play with.
@@ -123,9 +217,10 @@ A timeline with tracks, for putting songs and pieces of songs together without a
 
 **Moving and cutting**
 
-- Drag a piece along its track or onto another one. Dragging it below the last track makes a new track.
-- Drag an end to trim it, or press `[` or `]` to trim it at the playhead. `S` splits the piece there.
-- Shift+drag marks a stretch of a track, to cut, copy, delete or play.
+- Drag the playhead or click and drag on the time ruler below the tracks to seek. Playback pauses while you drag and resumes on release if it was playing. Click the start of a waveform to go to its exact start. `Home` goes to the start of the mix.
+- Drag across a waveform in either direction to highlight a stretch of one track. Hold Shift to start on the playhead, a volume line or a handle. Press `Enter` to hear the highlight or `L` to loop it.
+- Drag a piece by its title strip to move it along its track or onto another one. Dragging it below the last track makes a new track.
+- Drag a handle at either end of the title strip to trim the piece, or press `[` or `]` to trim it at the playhead. `S` splits the piece there.
 - `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Ctrl+D` (duplicate) and `Delete` work on the selected pieces or the marked stretch. Right-click offers these and a few more.
 - **Close gaps:** when you delete or shorten something, the pieces joined to it move up, and pasting makes room. Pieces after an empty stretch stay where they are, so layers you've lined up stay lined up. Switch it off and nothing else moves.
 
@@ -139,7 +234,7 @@ A timeline with tracks, for putting songs and pieces of songs together without a
 
 - Every piece has a line across it. Select the piece and click the line to add a point, then drag the point up or down. The volume glides from one point to the next.
 - Double-click a point to remove it. Points stay with the music when you move, trim or split a piece.
-- For a whole stretch: mark it with Shift+drag, right-click it, and choose *Quieter here* or *Louder here*.
+- To change a whole stretch, drag across the waveform to highlight it, right-click it, and choose *Quieter here* or *Louder here*.
 
 **When there's no good place to cut**
 
@@ -148,7 +243,7 @@ A timeline with tracks, for putting songs and pieces of songs together without a
 
 **Tracks** have a name, a volume, `M` (mute: leave it out) and `S` (solo: only this one). What you hear is what gets exported, and a note under Export says when a track is left out.
 
-Trim Bench doesn't change a song's tempo to match another one. To do that by hand, use *Speed* and compare the BPM in the list.
+For manual tempo matching, use *Speed* and compare the BPM in the list. Smart Merge also offers optional tempo matching.
 
 ## Sound
 
@@ -188,7 +283,7 @@ Every recording you open is saved in **History** (toolbar or Ctrl+H, plus *Recen
 - **Open** picks up where you left off.
 - **Export again** reopens it and exports with the current settings.
 
-History keeps the 25 most recent entries, on this computer only. Larger files keep their cuts and titles but not the audio: when you reopen one, you're asked for the original file, or a YouTube link is downloaded again. In a mix, the pieces stay in place, hatched and silent, until you bring the audio back with the button in the list of songs.
+History keeps the 25 most recent entries plus named snapshots on this computer. Clearing History removes snapshots too. Large recordings may need their original file when reopened. In a mix, missing pieces stay in place, hatched and silent, until you bring the audio back with the button in the list of songs.
 
 ## Export
 
@@ -228,15 +323,17 @@ This makes `dist/TrimBench-<version>-Setup.exe`, a self-extracting package built
 - **Without Python:** `--no-python` makes a small package that relies on the PC's own Python.
 - **Not committed:** `dist/` and `installer/.cache/`.
 
-To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`, build, commit, then attach both files to a new GitHub Release:
+To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`. Build, test, commit and push the changes. Replace 4.0 in the example below with the new version number.
 
 ```
-gh release create v3.1 dist/TrimBench-3.1-Setup.exe dist/TrimBench-3.1-Windows.zip --title "Trim Bench 3.1"
+gh release create v4.0 dist/TrimBench-4.0-Setup.exe dist/TrimBench-4.0-Windows.zip --title "Trim Bench 4.0" --draft
 ```
 
-The download link above always points to the newest Release.
+Verify the two attachments, then publish the draft as the latest release. The download link above follows the latest release.
 
 ## Files
+
+See the [4.0 roadmap](PLAN-4.0.md) for current progress. The local routine builder lives in `app/routine.js`. Choreography and rehearsal tools use `app/forms.js`, `app/formview.js` and the shared mix model. The portable file format lives in `app/project.js`. Run `node tests/forms_test.js` and `node tests/project_test.js` for timing and storage checks, `node tests/offline_check.js --ui` for editor checks, and `node tests/offline_check.js --forms` for a full routine in a disposable Edge or Chrome profile.
 
 | Path | What |
 | --- | --- |

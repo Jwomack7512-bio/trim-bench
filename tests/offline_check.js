@@ -15,7 +15,7 @@ const browsers = [
 const exe = browsers.find((p) => fs.existsSync(p));
 if (!exe) { console.error("No Edge or Chrome found"); process.exit(2); }
 
-const ui = process.argv.includes("--ui");
+const forms = process.argv.includes("--forms"), studio = process.argv.includes("--studio"), ui = forms || studio || process.argv.includes("--ui");
 const page = pathToFileURL(path.join(__dirname, ui ? "../app/index.html" : "offline_check.html")).href;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "tb-check-"));
 const port = 9300 + Math.floor(Math.random() * 600);
@@ -42,7 +42,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const call = (method, params) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
   const evaluate = (expression) => call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true, userGesture: true });
   if (ui) {
-    try { await require("./ui_check.js")(call, evaluate); }
+    try { await require(studio ? "./studio_ui.js" : forms ? "./forms_ui.js" : "./ui_check.js")(call, evaluate); }
     finally { ws.close(); }
     return;
   }

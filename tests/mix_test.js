@@ -36,6 +36,43 @@ const legal = (m) => m.tracks.every((t) => { const l = M.on(m, t.id); return l.e
 
 /* ------------------------------------------------------------ what plays */
 part(async () => {
+  const original = mixOf([1, "a", 1, 7, 0, { fx: { fi: .1, fo: .8 } }], [1, "b", 3, 8, 6, { fx: { fi: .5, fo: .4 } }], [1, "a", 9, 12, 11]);
+  const draft = M.sequence(original, 1), [p, c, z] = draft.clips, base = { p: { ...p }, c: { ...c } };
+  const change = (gap, hold) => M.transition(draft, 0, base, gap, hold, { b: 16 }, { a: 0 });
+  change(-1, true);
+  check("fixed hit pulls earlier audio into the blend", c.a === 2 && c.at === 5 && M.toMix(c, 3) === 6 && z.at === 11);
+  check("replace facing fades only", p.fx.fi === .1 && !("fo" in p.fx) && !("fi" in c.fx) && c.fx.fo === .4);
+  const preview = await play(draft.mix, { from: 4*SR, to: 8*SR }), full = await play(draft.mix);
+  check("transition preview matches full render", same(preview[0], full[0].subarray(4*SR,8*SR)));
+  change(.5, true);
+  const pause = await play(draft.mix);
+  check("half-second pause before the original hit", pause[0].subarray(5.5*SR,6*SR).every(v => v === 0) && c.a === 3 && c.at === 6 && z.at === 11);
+  change(0, true);
+  check("hard cut restores the original timing", p.b === 7 && M.lengthOf(draft.mix) === 14 && c.at === 6);
+  change(-2, false);
+  check("standard blend shortens the sequence", M.lengthOf(draft.mix) === 12 && z.at === 9 && M.edges(draft.mix).get(p.id).out.len === 2);
+  check("preview leaves original intact", original.clips[0].fx.fo === .8 && original.clips[1].at === 6 && original.clips[2].at === 11);
+  for (const [gap, hold] of [[-4,true],[-3,false],[7,true]]) {
+    const was = JSON.stringify(draft);
+    let blocked = false;
+    try { change(gap,hold); } catch { blocked = true; }
+    check("reject unavailable audio or excessive overlap without changing the draft", blocked && was === JSON.stringify(draft));
+  }
+  c.b = c.a + .4;
+  check("shortening a clip limits the blend", M.arrange(draft) && near(draft.gaps[0], -.2) && legal(draft.mix));
+  const multi = mixOf([1, "a", 0, 10, 0, {fx:{speed:2}}], [1, "b", 1, 6, 5, {fx:{speed:.5}}], [2, "tone", 0, 3, 4]);
+  const seq = M.sequence(multi, 1), [x,y] = seq.clips;
+  M.transition(seq, 0, {p:x, c:y}, -1, true, {b:16}, {a:0});
+  check("preserve the beat across playback speeds and leave other tracks alone", M.toMix(y,1) === 5 && y.a === .5 && where(seq.mix,2) === where(multi,2));
+  multi.tracks[1].gain = -4;
+  const flat = M.sequence(multi, 1, true);
+  check("layered clips arranged by start with volume preserved", where(flat.mix) === "a 0-10 @0, tone 0-3 @5, b 1-6 @8" && flat.clips[1].fx.gain === -4 && legal(flat.mix));
+  multi.tracks[1].mute = true;
+  let blocked = false;
+  try { M.sequence(multi, 1, true); } catch { blocked = true; }
+  check("combining layers cannot revive muted tracks", blocked);
+});
+part(async () => {
   const m = mixOf([1, "a", 0, 16, 0]), o = await play(m);
   check("one untouched piece comes out sample for sample", same(o[0], recs.a[0]) && same(o[1], recs.a[1]) && o.jb.plain && !o.jb.limit);
   const two = mixOf([1, "a", 2, 5, 1.25], [1, "b", 0, 4, 6.5], [2, "b", 0, 12, 20]), p = await play(two);
@@ -202,6 +239,16 @@ function beatsOf(i) { // the beats of one demo song, in its own time
   if (!found.has(i)) { const s = song.truth[i], B = new D.Beats(22050); B.push(song.channels.map((x) => x.slice(Math.round(s.start * 22050), Math.round(s.end * 22050)))); found.set(i, { ...B.result(), T: 60 / Demo.PRESETS[i].bpm, dur: s.end - s.start }); }
   return found.get(i);
 }
+part(async () => {
+  const F = require("../app/forms.js"), x = beatsOf(0), y = beatsOf(3);
+  const mix = mixOf([1,"a",0,40,0],[1,"b",12,48,40]);
+  const draft = M.sequence(mix,1);
+  const result = F.suggestions(draft,0,x,y,{a:0,b:x.dur},{a:0,b:y.dur},[39.75,12.2]);
+  check("Smart Merge distinguishes two steady tempos", Math.round(result.bpmA)===96 && Math.round(result.bpmB)===104 && !!result.tempo);
+  check("beat, quiet and blend choices keep the original available", result.choices[0].draft===draft && result.choices.some(r=>/Beat|Eight-count/.test(r.label)) && result.choices.some(r=>r.label==="Quiet cut") && result.choices.some(r=>r.label==="One-beat blend"));
+  const aligned = F.matchSpeed(draft,0,result.tempo.ratio);
+  check("tempo match preserves pitch and original speed in the source", Math.abs(M.speedOf(aligned.clips[1])*result.bpmB-result.bpmA)<.001 && !aligned.clips[1].fx.pitch && !draft.clips[1].fx);
+});
 for (let i = 0; i < 5; i++) part(async () => {
   const s = Demo.PRESETS[i], f = beatsOf(i), all = [...f.beats].filter((t) => t > 3 && t < f.dur - 4), off = all.map((t) => Math.abs(t / f.T - Math.round(t / f.T)) * f.T), ok = off.filter((v) => v < 0.035).length, gap = s.breakdown ? 0.85 : 0.97;
   check(`finds the beat of "${s.title}"`, Math.abs(f.bpm - s.bpm) < 0.6 && ok / all.length >= 0.9 && ok >= gap * Math.floor((f.dur - 7) / f.T), `${f.bpm.toFixed(1)} beats a minute, ${ok} of ${all.length} within 35 ms`);

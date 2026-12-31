@@ -24,7 +24,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $AppName = 'Trim Bench'
-$Version = '3.0'
+$Version = '4.0'
 $RegKey  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TrimBench'
 Add-Type -AssemblyName System.Windows.Forms
 
@@ -41,7 +41,10 @@ try {
   if (Test-Path (Join-Path $here 'payload.zip')) {
     # running from Setup.exe: the program files come zipped next to this script
     $temp = Join-Path $env:TEMP ('TrimBench-setup-' + [guid]::NewGuid().ToString('N'))
-    Expand-Archive -Path (Join-Path $here 'payload.zip') -DestinationPath $temp -Force
+    # Use the .NET API shared by Windows PowerShell and PowerShell 7. A parent
+    # shell can pass down an incompatible version of the Archive module.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $here 'payload.zip'), $temp)
     $source = $temp
   } elseif (Test-Path (Join-Path $here 'app\index.html')) {
     $source = $here                                   # extracted zip

@@ -43,7 +43,7 @@
   const DAY = 864e5;
   async function sweep(use = []) {
     const need = new Set(use);
-    for (const p of await api.list()) { need.add(p.id); for (const r of p.recs || []) if (r.aid) need.add(r.aid); }
+    for (const p of await api.list()) { need.add(p.id); if(p.videoAid) need.add(p.videoAid); for (const r of p.recs || []) if (r.aid) need.add(r.aid); }
     for (const id of (await run("audio", "readonly", (s) => s.getAllKeys())) || []) {
       // Something newer may belong to another window that hasn't saved its entry yet. Ids start with the time (see newId).
       if (!need.has(id) && Date.now() - parseInt(String(id).slice(0, 8), 36) > DAY) await run("audio", "readwrite", (s) => s.delete(id));
@@ -63,18 +63,18 @@
     },
     // the audio goes too, unless another entry uses it
     async remove(id) {
-      const rec = await api.get(id), mine = [id, ...((rec && rec.recs) || []).map((r) => r.aid).filter(Boolean)];
+      const rec = await api.get(id), mine = [id,rec?.videoAid,...(rec?.recs || []).map((r) => r.aid)].filter(Boolean);
       await run("projects", "readwrite", (s) => s.delete(id));
-      const rest = await api.list(), used = new Set(rest.flatMap((p) => [p.id, ...(p.recs || []).map((r) => r.aid)]));
+      const rest = await api.list(), used = new Set(rest.flatMap((p) => [p.id,p.videoAid,...(p.recs || []).map((r) => r.aid)]));
       for (const a of mine) if (!used.has(a)) await run("audio", "readwrite", (s) => s.delete(a));
     },
     async clear() {
       await run("projects", "readwrite", (s) => s.clear());
       await run("audio", "readwrite", (s) => s.clear());
     },
-    // Keeps the newest MAX_PROJECTS entries, those that are open (ids), and the audio they use.
+    // Named snapshots stay until explicitly removed and share their sources.
     async prune(open, use) {
-      const all = await api.list();
+      const all = (await api.list()).filter((p) => !p.snapshot);
       for (const rec of all.slice(MAX_PROJECTS)) if (!open.includes(rec.id)) await api.remove(rec.id);
       await sweep(use);
     },

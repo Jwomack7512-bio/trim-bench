@@ -21,12 +21,13 @@
     const X = {
       mix: blank(),
       recs: new Map(),  // the recordings themselves: { id, dur, n, sr, nch, chans, long, prep, loud, noises, heard, beats, … }
+      videos: new Map(),
       sel: new Set(),   // ids of the selected pieces
       track: null,      // the track last clicked: where things get pasted
       mark: null,       // a marked stretch of one track: { track, t0, t1 }
       board: null,      // what was copied
       guide: null,      // where to draw the line something is snapping to
-      scroll: 0, id: null, created: 0, exported: 0, join: null,
+      scroll: 0, id: null, created: 0, exported: 0, join: null, fromSnapshot: null,
       epoch: 0,         // goes up whenever another mix takes over, so work begun for the last one can tell
       snap: A.PREFS.mixSnap !== false, close: A.PREFS.mixClose !== false,
     };
@@ -37,9 +38,9 @@
     const isOpen = () => X.mix.bin.length > 0;      // there's a mix at all
     const has = () => X.mix.clips.length > 0;       // there's something on the tracks
     const length = () => M.lengthOf(X.mix);
-    function outputLength() {
-      const heard = M.audible(X.mix);
-      return X.mix.clips.reduce((end, c) => heard.has(c.track) && ready(c.rec) ? Math.max(end, M.endOf(c)) : end, 0);
+    function outputLength(mix = X.mix) {
+      const heard = M.audible(mix);
+      return mix.clips.reduce((end, c) => heard.has(c.track) && ready(c.rec) ? Math.max(end, M.endOf(c)) : end, 0);
     }
     // The timeline goes on a bit after the last piece, so things can be moved there. It never ends before the view does,
     // so deleting something doesn't make everything jump.
@@ -51,7 +52,17 @@
     const snapshot = () => JSON.stringify({ mix: X.mix });
     function restore(json) { X.mix = JSON.parse(json).mix; X.mark = null; X.join = null; }
     function refresh() { renderHeads(); renderBin(); A.refresh(); } // something else is selected, or marked
+    function rejectConflict(before) {
+      const reason = M.conflict(X.mix);
+      if (!reason) { M.syncCues(X.mix); return false; }
+      X.mix = JSON.parse(before).mix;
+      X.sel = new Set([...X.sel].filter((id) => M.get(X.mix,id)));
+      refresh();
+      queueMicrotask(() => status(reason, "warn"));
+      return true;
+    }
     function commit(before) { // something was done: remember how it was, and show and play how it is
+      if (rejectConflict(before)) return false;
       if (before === snapshot()) { refresh(); return false; }
       A.record(before);
       A.changed();
@@ -59,7 +70,12 @@
       return true;
     }
     // do something that can be undone
-    function edit(fn) { const before = snapshot(), out = fn(); return commit(before) ? out || true : false; }
+    function edit(fn) {
+      const before = snapshot(), sel = X.sel, mark = X.mark, track = X.track, out = fn();
+      if (commit(before)) return out || true;
+      X.sel = sel; X.mark = mark; X.track = track; refresh();
+      return false;
+    }
 
     /* ======================================================== recordings */
     // Reads of a long recording mostly follow each other, so it's decoded 10 s at a time and the last few are kept.
@@ -147,10 +163,10 @@
       return { rec, found: used.has(rec.id) };
     }
     // Keeps the original audio in History, so the mix can be opened again. If it's there already, that one is shared.
-    async function keep(rec) {
+    async function keep(rec, fresh = false) {
       if (rec.kind === "demo" || rec.aid || !rec.blob || rec.blob.size > A.AUDIO_MAX) return;
       try {
-        for (const p of await H.list()) {
+        for (const p of fresh ? [] : await H.list()) {
           const like = p.kind === "mix" ? (p.recs || []).find((r) => r.aid && sameSource(r, rec)) : p.audio && sameSource({ ...p, dur: p.duration }, rec) ? { aid: p.id, size: p.audio.size } : null;
           if (like && await H.getAudio(like.aid)) { rec.aid = like.aid; rec.size = like.size; return; }
         }
@@ -214,13 +230,14 @@
     }
     // Puts a song on the timeline at time t, on that track or the nearest one with room. Returns its pieces.
     function place(it, t, track, o = {}) {
+      const mix = o.mix || X.mix;
       const parts = it.parts || [{ a: it.a, b: it.b }], fx = it.fx || {}, speed = fx.speed || 1, len = parts.reduce((s, p) => s + p.b - p.a, 0) / speed, added = [];
-      const id = o.exact ? track : M.roomOn(X.mix, track, t, len);
+      const id = o.exact ? track : M.roomOn(mix, track, t, len);
       parts.forEach((p, k) => {
         const f = { ...fx };
         if (k) delete f.fi;
         if (k < parts.length - 1) delete f.fo;
-        added.push(M.put(X.mix, { track: id, rec: it.rec, item: it.id, a: p.a, b: p.b, at: t, of: { a: it.a, b: it.b }, fx: Object.keys(f).length ? f : null }));
+        added.push(M.put(mix, { track: id, rec: it.rec, item: it.id, a: p.a, b: p.b, at: t, of: { a: it.a, b: it.b }, fx: Object.keys(f).length ? f : null }));
         t += (p.b - p.a) / speed;
       });
       return added;
@@ -240,22 +257,29 @@
     }
     // New recordings go in as songs, one after the other: where they were dropped, or at the end of the first track.
     // got: what takeIn() gave for each
-    function bring(got, where) {
+    function bring(got, where, library) {
       A.setMode("mix", true);
       const before = snapshot(), first = !has(), added = [], track = where ? where.track : X.mix.tracks[0].id, back = got.find((g) => g.found);
       let t = where ? where.t : endOfTrack(track);
       for (const { rec, found } of got) {
         if (found) continue;
-        const ps = place(addItem({ rec: rec.id, a: 0, b: rec.dur, name: rec.title }), t, track);
+        const item = addItem({ rec: rec.id, a: 0, b: rec.dur, name: rec.title });
+        if (library) continue;
+        const ps = place(item, t, track);
         t = Math.max(...ps.map(M.endOf));
         added.push(...ps);
       }
-      if (added.length) { A.record(before); if (first) newTitle(); }
+      if(first && added.length && $("starterTemplate").value) {
+        root.TBStudio.addTemplate(X.mix,$("starterTemplate").value,outputLength());
+        $("starterTemplate").value="";
+      }
+      if (snapshot() !== before) { A.record(before); if (first) newTitle(); }
       arrived(added, first);
+      if (library) { status("Library ready. Choose Excerpt to preview a song and append the part you want."); return; }
       if (back) status(`Got "${back.rec.title}" back. Its pieces play again.`); else tellAdded(added, first);
     }
     // Decodes all of them first, so adding them is one step to undo.
-    async function addFiles(files, { where, lost } = {}) {
+    async function addFiles(files, { where, lost, arrange, library } = {}) {
       if (!files.length) return;
       if (!$("busy").hidden) { status("Still busy with the last one. Try again in a moment.", "warn"); return; }
       const me = X.epoch, got = [], bad = [];
@@ -269,8 +293,9 @@
         if (X.epoch !== me) return;
       }
       A.unbusy();
-      if (got.length) bring(got, where);
+      if (got.length) bring(got, where, library);
       if (bad.length) status(bad.length > 1 ? `${bad.length} files couldn't be added. ${bad[0]}` : bad[0], "warn");
+      if (arrange && got.length && has()) openRoutine(bad.join(" "));
     }
     // audio from a link, already decoded
     async function addAudio(buf, src, blob, lost) {
@@ -285,8 +310,8 @@
     function tellAdded(added, first) {
       const n = new Set(added.map((c) => c.item)).size;
       if (!n) return;
-      status(first && n === 1 ? `Added “${nameOf(added[0])}”. Add another song and drag it onto Track 2 to layer them.`
-        : `Added ${n === 1 ? `“${nameOf(added[0])}”` : plural(n, "song", "songs")}. Drag pieces to move them, or onto another track to layer them.`);
+      status(first && n === 1 ? `Added “${nameOf(added[0])}”. Add another song and drag its title onto Track 2 to layer them.`
+        : `Added ${n === 1 ? `“${nameOf(added[0])}”` : plural(n, "song", "songs")}. Drag a title to move a piece, or drag across the waveform to highlight a stretch.`);
     }
     // Songs or sections from the other tabs, end to end. list: [{ name, a, b, ranges, fx }], xf: how much they overlap
     async function receive(open, list, { xf = 0, match = false } = {}) {
@@ -318,7 +343,7 @@
         A.record(before);
         if (first) newTitle();
         arrived(added, first);
-        status(`${plural(list.length, "piece", "pieces")} from “${open.src.title || "the recording"}” ${list.length === 1 ? "is" : "are"} in the mix. Drag one onto another track to layer it.`);
+        status(`${plural(list.length, "piece", "pieces")} from “${open.src.title || "the recording"}” ${list.length === 1 ? "is" : "are"} in the mix. Drag a title onto another track to layer it.`);
       } catch (e) { A.unbusy(); status("Couldn't add that to the mix: " + e.message, "warn"); }
     }
     // three of the demo songs, layered, to try things on: always a mix of its own
@@ -339,7 +364,7 @@
         A.record(before);
         newTitle("Demo mix");
         arrived([q], true);
-        status(`Songs overlap at ${fmtShort(q.at)} and ${fmtShort(z.at)}. Press Space to hear them blend, then drag a piece, or click its line to add a volume point.`);
+        status(`Songs overlap at ${fmtShort(q.at)} and ${fmtShort(z.at)}. Press Space to hear them blend. Drag a title to move a piece or the waveform to highlight a stretch.`);
       } catch (e) { A.unbusy(); status("Couldn't build the demo mix: " + e.message, "warn"); }
     }
     function newTitle(name) { const el = $("tagAlbum"); if (!el.value.trim()) { el.value = name || "My mix"; A.syncExport(); } }
@@ -363,7 +388,7 @@
       return { n, h, room, top: (i) => i * h - X.scroll };
     }
     // where the pieces of track i are drawn: from y0 to y1, their sound from b0 on
-    function box(i, L) { const y0 = L.top(i) + 2, y1 = y0 + L.h - 5; return { y0, y1, b0: y0 + (L.h >= 58 ? HEAD : 0) }; }
+    function box(i, L) { const y0 = L.top(i) + 2, y1 = y0 + L.h - 5; return { y0, y1, b0: y0 + HEAD }; }
     const vToY = (b, v) => b.y1 - 4 - v * (b.y1 - b.b0 - 8);
     const yToV = (b, y) => clamp((b.y1 - 4 - y) / (b.y1 - b.b0 - 8), 0, 1);
     const volumeAt = (c, t) => (c.line && c.line.length ? D.lineAt(c.line, t) : D.FLAT);
@@ -396,7 +421,10 @@
 
     /* ============================================================ drawing */
     const rise = (u) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(u, 0, 1));
+    // One hit area per visible join, away from the title's trim handles.
+    const joinButtons = [];
     function draw(ctx) {
+      joinButtons.length = 0;
       const { W } = A.size(), C = A.colours(), L = lanes(), heard = M.audible(X.mix), ends = M.edges(X.mix), v = S.view;
       if (!isOpen()) return;
       ctx.save();
@@ -414,10 +442,27 @@
           ctx.fillStyle = rgba(C.sel, 0.25); ctx.fillRect(xa, y, w, L.h - 1);
           ctx.fillStyle = C.sel; ctx.fillRect(xa, y, 1.5, L.h - 1); ctx.fillRect(xa + w - 1.5, y, 1.5, L.h - 1);
         }
+        if (!tr.effects && !drag && heard.has(tr.id)) {
+          let last = -Infinity;
+          for (let k=1; k<list.length; k++) {
+            const p = list[k-1], c = list[k], gap = c.at-M.endOf(p);
+            const x = Math.round(A.tToX(c.at-gap/2)), mid = b.y1-11;
+            if (x < 12 || x > W-12 || x-last < 32 || gap > 6 || M.follows(p,c)) continue;
+            last = x;
+            joinButtons.push({x, y:mid, track:tr.id, after:p.id});
+            ctx.save();
+            ctx.fillStyle = C.panel; ctx.strokeStyle = C.accent;
+            ctx.beginPath(); ctx.roundRect(x-12,mid-9,24,18,4); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = C.accent; ctx.font = "bold 14px " + C.font;
+            ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("⇄",x,mid-1);
+            ctx.restore();
+          }
+        }
       });
+      forms.drawCues(ctx, W, L.room);
       if (!has()) {
         ctx.fillStyle = C.muted; ctx.font = `13px ${C.font}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        ctx.fillText("Press + next to a song in the list below, or drag it up here.", W / 2, L.top(0) + L.h / 2);
+        ctx.fillText("Choose Excerpt in the library to start your routine.", W / 2, L.top(0) + L.h / 2);
         ctx.textAlign = "left";
       }
       ctx.restore();
@@ -430,7 +475,7 @@
       ctx.beginPath(); ctx.rect(x0, b.y0, w, b.y1 - b.y0); ctx.clip();
       ctx.globalAlpha = dim;
       ctx.fillStyle = rgba(col, on ? 0.26 : 0.13); ctx.fillRect(x0, b.y0, w, b.y1 - b.y0);
-      if (b.b0 > b.y0) { ctx.fillStyle = rgba(col, on ? 0.62 : 0.34); ctx.fillRect(x0, b.y0, w, HEAD - 1); }
+      ctx.fillStyle = rgba(col, on ? 0.62 : 0.34); ctx.fillRect(x0, b.y0, w, HEAD - 1);
       const from = Math.max(0, Math.floor(xa)), n = Math.min(W, Math.ceil(xb)) - from, mid = (b.b0 + b.y1) / 2, half = (b.y1 - b.b0) / 2 - 1;
       const len = M.lenOf(c), fade = (t) => (e.in.len ? rise((t - c.at) / e.in.len) : 1) * (e.out.len ? rise((c.at + len - t) / e.out.len) : 1);
       if (rec && rec.prep && n > 0) {
@@ -455,7 +500,17 @@
           const t1 = M.toRec(c, v.t0 + (from + n) * s);
           for (let i = Math.max(0, M.nearest(bt, M.toRec(c, v.t0 + from * s)) - 1); i < bt.length && bt[i] <= Math.min(c.b, t1 + 1); i++) {
             if (bt[i] < c.a || (i && (bt[i] - bt[i - 1]) * px < 6)) continue;
-            ctx.fillRect(Math.round(A.tToX(M.toMix(c, bt[i]))), b.y1 - 6, 1, 6);
+            const bx = Math.round(A.tToX(M.toMix(c, bt[i])));
+            ctx.fillRect(bx, b.y1 - 6, 1, 6);
+            if (X.mix.counts && !c.effect && i + 1 < bt.length && (bt[i+1]-bt[i])*px >= 17) {
+              const count = root.TBForms.countAt(X.mix,c,bt,i);
+              ctx.font = "bold 11px " + C.mono;
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = C.panel; ctx.fillRect(bx+1,b.y1-15,12,14);
+              ctx.fillStyle = count === 1 ? C.sel : C.ink;
+              ctx.fillText(String(count),bx+3,b.y1-4);
+              ctx.fillStyle = C.ink; ctx.globalAlpha = dim*.5;
+            }
           }
         }
       } else if (!rec || rec.missing) { ctx.globalAlpha = dim; ctx.fillStyle = A.hatch(ctx); ctx.fillRect(x0, b.b0, w, b.y1 - b.b0); }
@@ -480,13 +535,18 @@
       ctx.lineTo(x0 + w, yAt(x0 + w)); ctx.stroke();
       for (const [x, y] of dots) { ctx.beginPath(); ctx.arc(clamp(x, xa + 3, xb - 3), y, on || hot ? 4 : 3, 0, Math.PI * 2); ctx.fillStyle = C.well; ctx.globalAlpha = dim; ctx.fill(); ctx.lineWidth = 1.6; ctx.stroke(); }
 
-      // its name
+      // The title strip moves the piece. Its two short handles trim it.
       ctx.globalAlpha = dim;
+      ctx.fillStyle = C.ink;
+      if (xb - xa > 16) {
+        ctx.fillRect(xa + 3, b.y0 + 3, 2, HEAD - 6);
+        ctx.fillRect(xb - 5, b.y0 + 3, 2, HEAD - 6);
+      }
       ctx.font = `600 10.5px ${C.font}`; ctx.textBaseline = "middle";
-      const sp = M.speedOf(c), text = nameOf(c) + (sp !== 1 ? `  ${+sp.toFixed(2)}×` : "") + (rec && rec.missing ? "  (audio missing)" : ""), tx = Math.max(0, xa) + 5;
+      const sp = M.speedOf(c), text = nameOf(c) + (sp !== 1 ? `  ${+sp.toFixed(2)}×` : "") + (rec && rec.missing ? "  (audio missing)" : ""), tx = Math.max(4, xa + 9);
       if (xb - tx > 22) {
-        if (b.b0 === b.y0) { ctx.globalAlpha = dim * 0.7; ctx.fillStyle = C.well; ctx.fillRect(tx - 3, b.y0 + 1, Math.min(ctx.measureText(text).width + 6, xb - tx), 13); ctx.globalAlpha = dim; }
-        ctx.fillStyle = C.ink; ctx.fillText(text, tx, b.y0 + 7.5);
+        ctx.beginPath(); ctx.rect(tx, b.y0, xb - tx - 7, HEAD); ctx.clip();
+        ctx.fillText(text, tx, b.y0 + 7.5);
       }
       ctx.restore();
       ctx.strokeStyle = on ? C.ink : rgba(col, 0.8); ctx.lineWidth = on ? 1.6 : 1; ctx.globalAlpha = dim;
@@ -499,11 +559,19 @@
       g.fillStyle = C.sel; g.fillRect(x, 0, 1.5, A.size().H - RULER);
     }
     function drawOverview(ctx, OW, OH) {
-      const C = A.colours(), n = X.mix.tracks.length, h = (OH - 6) / Math.max(2, n), d = span(), heard = M.audible(X.mix);
+      const C = A.colours(), n = X.mix.tracks.length, h = (OH - 14) / Math.max(2, n), d = span(), heard = M.audible(X.mix);
       for (const c of X.mix.clips) {
         const it = itemOf(c), i = trackNo(c.track), on = X.sel.has(c.id);
         ctx.fillStyle = rgba(C.pal[(it ? it.col : 0) % 8], !heard.has(c.track) ? 0.25 : on ? 1 : 0.65);
         ctx.fillRect((c.at / d) * OW, 3 + i * h, Math.max(1, (M.lenOf(c) / d) * OW - 1), Math.max(2, h - 2));
+      }
+      if (OW && X.mix.clips.length) {
+        const y = root.TBStudio.energy(job().jb,X.recs,OW,d);
+        y.forEach((v,k)=>{
+          if (!v) return;
+          ctx.fillStyle = root.TBStudio.color(v);
+          ctx.fillRect(k,OH-2-8*v,1,8*v);
+        });
       }
     }
     function fit() { A.setView(0, Math.max(8, length() * 1.03)); }
@@ -516,25 +584,56 @@
     const snapTo = (skip) => ({ skip, near: Math.max(0.005, 9 * (S.view.t1 - S.view.t0) / A.size().W), beats, playhead: P.plan ? null : S.playhead });
     const joinedAfter = (mix, c) => { const l = M.on(mix, c.track); return l.slice(l.indexOf(c)).map((o) => o.id); };
 
+    // Use the same priorities for the cursor and the actual gesture. Shift can
+    // start a selection even on the playhead, a handle or a volume point.
+    function target(e, x, y) {
+      const h = hit(x, y);
+      if (e.shiftKey && h.track) return { ...h, kind: "mark" };
+      if ((e.ctrlKey || e.metaKey) && h.c) return { ...h, kind: "toggle" };
+      const transition = joinButtons.find((b) => b.track === h.track?.id && Math.abs(x-b.x)<=12 && Math.abs(y-b.y)<=9);
+      if (transition) return {kind:"transition",...transition};
+      const title = h.c && y >= h.b.y0 && y < h.b.b0;
+      const handle = title && h.kind === "end" && y >= 9;
+      if (h.kind === "ruler" || (!handle && Math.abs(x - A.tToX(S.playhead)) <= 6)) return { kind: "seek" };
+      if (h.kind === "end") h.edge = h.side === "a" ? h.c.at : M.endOf(h.c);
+      if (h.kind === "lane" || (!title && (h.kind === "piece" || h.kind === "end"))) h.kind = "mark";
+      return h;
+    }
+    const seekTime = (x) => S.view.t0 === 0 && x <= 6 ? 0 : Math.max(0, timeAt(x));
+
     function down(e) {
       closeMenu();
-      if (!isOpen() || e.button !== 0 || !$("busy").hidden) return;
-      const { x, y } = spot(e), h = hit(x, y), t = Math.max(0, timeAt(x)), before = snapshot();
+      if (!isOpen() || drag || e.button !== 0 || !$("busy").hidden) return;
+      const { x, y } = spot(e), h = target(e, x, y), t = Math.max(0, timeAt(x));
+      if (h.kind === "transition") { openRoutine("",{ after:h.after, track:h.track }); return; }
       wave.setPointerCapture(e.pointerId);
       X.join = null;
+      const base = { x0: x, y0: y, t, moved: false, last: { x, y, alt: e.altKey } };
+      if (h.kind === "seek") {
+        // Pause once while dragging instead of rebuilding audio on every move.
+        drag = { ...base, kind: "seek", was: S.playhead, resume: !!P.plan && !P.loop };
+        if (P.plan) A.stopPlay();
+        wave.style.cursor = "grabbing";
+        A.seek(seekTime(x));
+        return;
+      }
       if (h.track) X.track = h.track.id;
-      const base = { x0: x, y0: y, t, before, moved: false, last: { x, y, alt: e.altKey } };
-      if (e.shiftKey && h.track) { drag = { ...base, kind: "mark", track: h.track.id, was: X.mark }; X.mark = null; return; }
-      if (!h.c) { drag = { ...base, kind: "pan", v0: { ...S.view }, lane: h.kind === "lane" }; wave.style.cursor = "grabbing"; return; }
+      if (h.kind === "mark") {
+        drag = { ...base, kind: "mark", track: h.track.id, was: X.mark, id: h.c?.id, edge: h.edge };
+        wave.style.cursor = "text";
+        return;
+      }
+      if (!h.c) { drag = { ...base, kind: "pan", v0: { ...S.view } }; wave.style.cursor = "grabbing"; return; }
       const c = h.c;
-      if (e.ctrlKey || e.metaKey) { if (X.sel.has(c.id)) X.sel.delete(c.id); else X.sel.add(c.id); X.mark = null; refresh(); return; }
+      if (h.kind === "toggle") { if (X.sel.has(c.id)) X.sel.delete(c.id); else X.sel.add(c.id); X.mark = null; refresh(); return; }
+      base.before = snapshot();
       if (!X.sel.has(c.id)) select([c.id]);
       X.mark = null;
       if (h.kind === "point" || h.kind === "line") {
         const at = M.toRec(c, t);
         drag = { ...base, kind: "point", id: c.id, i: h.i, add: h.kind === "line" ? { t: at, v: volumeAt(c, at) } : null, track: trackNo(c.track) };
         if (drag.add) { drag.i = M.addPoint(c, at, drag.add.v); drag.moved = true; }
-      } else if (h.kind === "end") drag = { ...base, kind: "trim", id: c.id, side: h.side };
+      } else if (h.kind === "end") drag = { ...base, kind: "trim", id: c.id, side: h.side, edge: h.edge };
       else drag = { ...base, kind: "move", main: c.id, ids: [...X.sel] };
       refresh();
     }
@@ -543,16 +642,23 @@
       if (!isOpen()) return;
       S.hoverT = t;
       if (drag) { drag.last = { x, y, alt: e.altKey }; step(); nudgeView(); return; }
-      const h = hit(x, y), was = hover;
+      const h = target(e, x, y), was = hover;
       hover = h;
       $("hoverTime").textContent = fmt(t) + (h.kind === "point" ? " · " + dbText(h.c.line[h.i].v) : h.kind === "line" ? " · " + dbText(volumeAt(h.c, M.toRec(h.c, t))) : "");
-      wave.style.cursor = e.shiftKey && h.track ? "text" : { point: "pointer", line: "copy", end: "ew-resize", piece: "grab", lane: "default", ruler: "pointer", below: "default" }[h.kind];
+      if (h.kind === "transition") $("hoverTime").textContent = "Edit transition";
+      wave.style.cursor = { transition:"pointer", point: "pointer", line: "copy", end: "ew-resize", piece: "grab", mark: "text", seek: "grab", toggle: "pointer", below: "default" }[h.kind];
       const key = (q) => q && (q.kind === "line" || q.kind === "point") && q.c.id;
       if (key(h) !== key(was)) A.redraw(); else A.redraw(true);
     }
     // carry out what the mouse is doing, starting over from how things were when it went down
     function step() {
       const d = drag, { x, y, alt } = d.last, t = Math.max(0, timeAt(x)), snap = X.snap && !alt;
+      if (d.kind === "seek") {
+        d.moved = true;
+        A.seek(seekTime(x));
+        $("hoverTime").textContent = fmt(S.playhead);
+        return;
+      }
       if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < 4) return;
       d.moved = true;
       X.guide = null;
@@ -604,10 +710,13 @@
         panTimer = 0;
         if (!drag || !drag.moved) return;
         const { W } = A.size(), { x, y } = drag.last, L = lanes(), over = x < 24 ? x - 24 : x > W - 24 ? x - (W - 24) : 0, down = y < 14 && y > -60 ? -1 : y > L.room - 10 && y < L.room + 60 ? 1 : 0;
-        if ((!over || (drag.kind === "place" && !drag.ids)) && !(down && L.n * L.h > L.room)) return;
+        const scrollTracks = down && drag.kind !== "seek" && L.n * L.h > L.room;
+        if ((!over || (drag.kind === "place" && !drag.ids)) && !scrollTracks) return;
         const s = S.view.t1 - S.view.t0, dt = clamp(over / 24, -3, 3) * s * 0.012;
+        const view = S.view, scroll = X.scroll;
         if (over) A.setView(S.view.t0 + dt, S.view.t1 + dt);
-        if (down) $("trackList").scrollTop = X.scroll = clamp(X.scroll + down * 5, 0, Math.max(0, L.n * L.h - L.room));
+        if (scrollTracks) $("trackList").scrollTop = X.scroll = clamp(X.scroll + down * 5, 0, L.n * L.h - L.room);
+        if (view === S.view && scroll === X.scroll) return;
         step();
         panTimer = requestAnimationFrame(push);
       };
@@ -617,7 +726,13 @@
       const d = drag;
       drag = null; X.guide = null; hover = null;
       wave.style.cursor = "";
-      X.mix = JSON.parse(d.before).mix;
+      if (d.kind === "seek") {
+        A.seek(d.was);
+        if (d.resume) A.playJob(job, { at: d.was });
+        return;
+      }
+      if (d.kind === "mark") X.mark = d.was;
+      if (d.before) X.mix = JSON.parse(d.before).mix;
       if (d.sel) select(d.sel);
       rows();
       refresh();
@@ -628,18 +743,24 @@
       const d = drag;
       drag = null; X.guide = null; hover = null;
       wave.style.cursor = "";
+      if (d.kind === "seek") {
+        if (d.resume) A.playJob(job, { at: S.playhead });
+        return;
+      }
       if (d.kind === "pan") {
         if (!d.moved) { X.mark = null; select([]); A.seek(d.t); refresh(); }
         return;
       }
       if (d.kind === "mark") {
-        if (!d.moved || !X.mark || X.mark.t1 - X.mark.t0 < 0.02) X.mark = null;
-        else { select([]); status(`Marked ${fmt(X.mark.t1 - X.mark.t0, 2)} on ${trackName(d.track)}. Cut, copy or delete it, or right-click for more.`); }
+        if (!d.moved) { X.mark = null; select(d.id ? [d.id] : []); A.seek(d.edge ?? seekTime(d.x0)); }
+        else if (!X.mark || X.mark.t1 - X.mark.t0 < 0.02) X.mark = null;
+        else { select([]); status(`Marked ${fmt(X.mark.t1 - X.mark.t0, 2)} on ${trackName(d.track)}. Press Enter to play, or right-click for more.`); }
         refresh();
         return;
       }
       if (!d.moved) { // just a click
         if (d.kind === "move") { select([d.main]); A.seek(d.t); }
+        if (d.kind === "trim") A.seek(d.edge);
         refresh();
         return;
       }
@@ -694,6 +815,8 @@
         list = [["Split here", "S", () => splitAt([c], t)], ["Duplicate", "Ctrl+D", duplicate], ["Cut", "Ctrl+X", cut], ["Copy", "Ctrl+C", copy], ["Delete", "Delete", del], null,
           h.kind === "point" ? ["Remove this volume point", "", () => edit(() => { M.dropPoint(M.get(X.mix, c.id), h.i); })] : ["Add a volume point here", "", () => edit(() => { const p = M.get(X.mix, c.id), at = M.toRec(p, t); M.addPoint(p, at, volumeAt(p, at)); })],
           ["Remove all volume points", "", () => edit(() => { for (const p of picked()) delete p.line; }), !picked().some((p) => p.line)], null,
+          ["Edit transition…", "", () => openRoutine("", { near: { id: c.id, t } }), !one || M.on(X.mix,c.track).length < 2],
+          ["Arrange selected in sequence…", "", () => openRoutine("", { selected: true }), X.sel.size < 2],
           ["Smoother join", "J", smoother, !one || !M.joinOf(X.mix, c.id)],
           ["Select this and everything after", "", () => { select(X.mix.clips.filter((p) => p.at >= c.at - 1e-6).map((p) => p.id)); refresh(); }]];
       } else {
@@ -756,14 +879,14 @@
     function copy() {
       const m = X.mark;
       X.board = m ? M.copyStretch(X.mix, m.track, m.t0, m.t1) : M.board(X.mix, picked());
-      if (!X.board) { status("Select a piece, or mark a stretch with Shift+drag, to copy it."); return false; }
+      if (!X.board) { status("Select a piece or drag across the waveform to highlight a stretch to copy."); return false; }
       status(`Copied ${m ? fmt(m.t1 - m.t0, 1) : plural(X.board.clips.length, "piece", "pieces")}. Ctrl+V puts it at the playhead.`);
       return true;
     }
     function cut() { if (copy()) { del(); status("Cut. Ctrl+V puts it at the playhead."); } }
     function del() {
       const m = X.mark, n = X.sel.size;
-      if (!m && !n) { status("Select a piece, or mark a stretch with Shift+drag, to delete it."); return; }
+      if (!m && !n) { status("Select a piece or drag across the waveform to highlight a stretch to delete."); return; }
       const done = edit(() => {
         if (m) { M.cutStretch(X.mix, m.track, m.t0, m.t1, X.close); X.mark = null; } else M.remove(X.mix, [...X.sel], X.close);
         select([]);
@@ -775,7 +898,7 @@
     function paste() {
       if (!X.board) { status("Nothing has been copied yet."); return; }
       const t = S.playhead, track = X.track && trackNo(X.track) >= 0 ? X.track : X.mix.tracks[0].id, len = X.board.len;
-      edit(() => { select(M.paste(X.mix, X.board, t, track, X.close).map((c) => c.id)); });
+      if (!edit(() => { select(M.paste(X.mix, X.board, t, track, X.close).map((c) => c.id)); })) return;
       A.seek(t + len);
       status(`Pasted on ${trackName(M.get(X.mix, [...X.sel][0]).track)}. Ctrl+Z undoes it.`);
     }
@@ -788,7 +911,7 @@
       A.reveal(t, t + b.len);
       status("Duplicated. The copy follows right after it.");
     }
-    function selectAll() { select(X.mix.clips.map((c) => c.id)); X.mark = null; refresh(); status(`${plural(X.sel.size, "piece", "pieces")} selected. Drag one to move them all.`); }
+    function selectAll() { select(X.mix.clips.map((c) => c.id)); X.mark = null; refresh(); status(`${plural(X.sel.size, "piece", "pieces")} selected. Drag a title to move them all.`); }
     function shiftBy(d) { // , and . move the selected pieces a hair
       if (!X.sel.size) { status("Select a piece to move it a little."); return; }
       edit(() => { M.move(X.mix, [...X.sel], d, 0); });
@@ -819,10 +942,12 @@
       const k = (j.k + 1) % j.list.length, base = JSON.parse(j.before).mix, [p, c] = j.ids.map((id) => M.get(base, id));
       const best = await M.fineTune(j.list[k], p, c, (r, from, n) => read(X.recs.get(r), from, n));
       if (gone()) return;
+      M.setJoin(base, p, c, best.ta, best.tb, (r) => X.recs.get(r).dur);
+      if (M.conflict(base)) { status(M.conflict(base), "warn"); return; }
+      M.syncCues(base);
       if (X.join !== j) A.record(j.before); // going through the choices is one step to undo
       j.k = k;
       X.mix = base;
-      M.setJoin(X.mix, p, c, best.ta, best.tb, (r) => X.recs.get(r).dur);
       j.after = snapshot();
       select([c.id]);
       A.changed();
@@ -839,13 +964,16 @@
     function setSound(fn, before) {
       if (!X.sel.size) return;
       // while a slider moves, every step starts from how things were before it, so lengths and gaps never drift
-      if (before === undefined) A.record(); else X.mix = JSON.parse(before).mix;
+      const initial = before || snapshot();
+      if (before !== undefined) X.mix = JSON.parse(before).mix;
       for (const id of X.sel) {
         const c = M.get(X.mix, id), was = { at: c.at, end: M.endOf(c) }, f = { ...c.fx };
         fn(f);
         A.setFxOf(c, f);
         M.settle(X.mix, id, was, X.close);
       }
+      if (rejectConflict(initial)) { A.changed(); A.playAgain(); return; }
+      if (before === undefined) A.record(initial);
       A.changed();
       A.playAgain();
     }
@@ -861,17 +989,18 @@
 
     /* ==================================================== playing and saving */
     // The mix as a job for app.js: see M.job. Pieces whose audio is missing stay silent.
-    function job(before = false) {
-      const mix = { ...X.mix, clips: X.mix.clips.filter((c) => ready(c.rec)) };
+    function job(before = false, source = X.mix) {
+      const mix = { ...source, clips: source.clips.filter((c) => ready(c.rec)) };
       if (before) {
         mix.match = false;
         mix.clips = mix.clips.map((c) => ({ ...c, fx: { speed: M.speedOf(c) } }));
       }
       const jb = M.job(mix, { recLen: (r) => X.recs.get(r).dur, edge: A.edgeFade() });
+      const effects = new Set(mix.clips.filter((c) => c.effect).map((c) => c.id));
       for (const p of jb.parts) {
         p.src = X.recs.get(p.rec);
         const hear = A.hearing([{ a: p.of.a, b: p.of.b }], p.fx, null);
-        p.loud = mix.match ? hear : null;
+        p.loud = mix.match && !effects.has(p.ids[0]) ? hear : null;
         p.learn = hear.learn;
       }
       return { mix: true, jb, parts: jb.parts, long: jb.parts.some((p) => p.src.long) };
@@ -991,7 +1120,7 @@
         tr.innerHTML = `<td class="c-grip"><span class="grip" title="Drag it onto a track">⠿</span></td><td class="c-title"><span class="sw" style="background:${C.pal[it.col % 8]}"></span><input class="tx" spellcheck="false" aria-label="Song name"></td>` +
           (lost ? `<td class="c-find" colspan="2"><button class="linkbtn" data-act="find">${r && r.kind === "youtube" ? "Download again" : "Find the file…"}</button></td>`
             : `<td class="c-bpm">${bpm == null ? "…" : bpm ? Math.round(bpm) : "—"}</td><td class="c-len">${fmtShort(it.parts ? it.parts.reduce((s, p) => s + p.b - p.a, 0) : it.b - it.a)}</td>`) +
-          `<td class="c-act"><button class="mini" data-act="place" title="Put it on the timeline at the playhead" ${lost ? "disabled" : ""}>${svg("plus")}</button><button class="mini del" data-act="del" title="Take this song out of the mix">${svg("trash")}</button></td>`;
+          `<td class="c-act"><button class="linkbtn" data-act="append" title="Preview and append a section" ${lost ? "disabled" : ""}>Excerpt</button><button class="mini" data-act="place" title="Put it on the timeline at the playhead" ${lost ? "disabled" : ""}>${svg("plus")}</button><button class="mini del" data-act="del" title="Take this song out of the mix">${svg("trash")}</button></td>`;
         tr.querySelector(".tx").value = it.name;
         tr.title = uses ? `On the timeline ${uses === 1 ? "once" : uses + " times"}` : "Not on the timeline yet";
         const b = tr.querySelector(".c-bpm");
@@ -1005,6 +1134,7 @@
       if (!it) return;
       if (!b) { const cs = X.mix.clips.filter((c) => c.item === it.id); if (cs.length && !e.target.matches("input")) { select(cs.map((c) => c.id)); X.mark = null; A.reveal(cs[0].at, M.endOf(cs[0])); refresh(); } return; }
       const act = b.dataset.act;
+      if (act === "append") { openRoutine("", { append: it.id }); return; }
       if (act === "place") {
         const first = !has(), t = first ? 0 : S.playhead, ids = [];
         edit(() => { const ps = place(it, t, X.track && trackNo(X.track) >= 0 ? X.track : X.mix.tracks[0].id); ids.push(...ps.map((c) => c.id)); select(ids); X.track = ps[0].track; });
@@ -1046,6 +1176,7 @@
       $("mixClose").checked = X.close;
       $("mixSoft").value = String(X.mix.soft);
       $("mixSoft").disabled = !isOpen();
+      forms.clock();
     }
     function changed() { // app.js calls this after every change
       const T = X.mix.tracks;
@@ -1063,6 +1194,34 @@
     function pickFiles(o) { pick = o || {}; $("mixInput").multiple = !pick.lost; $("mixInput").click(); }
     $("mixInput").onchange = (e) => { const f = [...e.target.files], o = pick; e.target.value = ""; pick = {}; addFiles(f, o); };
     $("mixAddFiles").onclick = $("mixAdd").onclick = () => pickFiles();
+    $("mixLibraryFiles").onclick = $("mixLibrary").onclick = () => pickFiles({ library: true });
+    const forms = root.TBFormView(A, { X, edit, snapshot, job, need, outputLength, read, ready, takeIn, addItem, arrived, select });
+    const openRoutine = root.TBRoutine(A, {
+      X, nameOf, itemOf, ready, snapshot, job, place, hears, outputLength,
+      apply(mix, clip) {
+        edit(() => {
+          X.mix = mix; X.mark = null; X.join = null; X.track = clip.track; select([clip.id]);
+        });
+        fit(); A.seek(clip.at);
+        status("Routine ready. Export mix saves one file. Ctrl+Z undoes the arrangement.");
+      },
+    });
+    $("mixMergeFiles").onclick = $("wMerge").onclick = () => pickFiles({ arrange: true });
+    $("mixArrange").onclick = () => openRoutine();
+    const config=$("mixOptions");
+    config.onclick=()=>config.setAttribute("aria-expanded",config.getAttribute("aria-expanded")!=="true");
+    document.addEventListener("pointerdown",e=>{
+      if(e.target!==config && !$("mixSettings").contains(e.target))config.setAttribute("aria-expanded",false);
+    });
+    document.addEventListener("keydown",e=>{
+      if(e.key==="Escape" && config.getAttribute("aria-expanded")==="true"){
+        config.setAttribute("aria-expanded",false); config.focus();
+      }
+    });
+    $("mixNew").addEventListener("click",()=>config.setAttribute("aria-expanded",false));
+    $("flowLibrary").onclick = () => isOpen() ? forms.open("formMap") : pickFiles({library:true});
+    $("flowCut").onclick = () => openRoutine("",{cut:true,focus:true});
+    $("flowArrange").onclick = () => openRoutine("",{cut:true,arrange:true,selected:X.sel.size>1 && new Set(picked().map(c=>c.track)).size>1});
     $("mixDemo").onclick = demoMix;
     $("mixUse").onclick = () => A.sendToMix();
     $("mixSnap").onchange = () => { X.snap = A.PREFS.mixSnap = $("mixSnap").checked; A.savePrefs(); status(X.snap ? "Pieces click onto beats, other pieces and the playhead. Hold Alt to place one freely." : "Pieces go exactly where you put them."); };
@@ -1072,7 +1231,9 @@
     $("mixNew").onclick = async () => { await save(); reset(); A.changed(); A.refreshRecent(); status("Started a new mix. The last one is in History."); };
     function reset() {
       A.stopPlay();
+      X.videos.clear();
       A.unbusy();
+      X.fromSnapshot = null;
       Object.assign(X, { mix: blank(), recs: new Map(), sel: new Set(), track: null, mark: null, board: null, guide: null, scroll: 0, id: null, created: 0, exported: 0, join: null, epoch: X.epoch + 1 });
       likes.clear();
       A.fresh();
@@ -1104,6 +1265,7 @@
       switch (e.key) {
         case "s": case "S": return run(splitHere);
         case "j": case "J": return run(smoother);
+        case "k": case "K": return run(forms.drop);
         case "[": return run(() => trimHere("a"));
         case "]": return run(() => trimHere("b"));
         case "Delete": case "Backspace": return run(del);
@@ -1135,7 +1297,8 @@
     function record() {
       const used = new Set([...X.mix.bin, ...X.mix.clips].map((i) => i.rec));
       return { id: X.id, kind: "mix", mode: "mix", title: title() || "Untitled mix", duration: length(), state: { mix: X.mix }, recs: [...X.recs.values()].filter((r) => used.has(r.id)).map(info),
-        tags: A.mixTags(), songCount: X.mix.bin.length, created: X.created, updated: Date.now(), exported: X.exported, audio: null };
+        videoAid:X.videos.get(X.mix.video?.ref)?.aid || null,
+        tags: A.mixTags(), songCount: X.mix.bin.length, created: X.created, updated: Date.now(), exported: X.exported, audio: null, fromSnapshot:X.fromSnapshot };
     }
     let saveTimer = 0;
     function saveSoon() {
@@ -1146,56 +1309,153 @@
     }
     async function save() {
       clearTimeout(saveTimer);
+      if (drag?.before) { saveSoon(); return; }
       if (!X.id || !isOpen()) return;
-      await A.writeHistory("mix", record());
+      return A.writeHistory("mix", record());
+    }
+    async function saveVersion(name) {
+      await keeping;
+      if (!isOpen() || drag) throw Error("Finish editing the mix first.");
+      const version = structuredClone(record());
+      for (const r of version.recs) {
+        if (r.kind !== "demo" && (!r.aid || !await H.getAudio(r.aid)))
+          throw Error("History hasn't kept the audio for “" + r.title + "”. Restore it or use Save project.");
+      }
+      await H.put({...version, id:H.newId(), snapshot:name, created:Date.now(), updated:Date.now(), exported:0});
+    }
+    async function savePortable(includeVideo = false) {
+      if (!isOpen() || drag || !$("busy").hidden) return;
+      A.busy("Saving project","Collecting the original recordings…");
+      try {
+        const project = structuredClone(record()), sources = X.recs;
+        const video=includeVideo ? X.videos.get(project.state.mix.video?.ref)?.blob : null;
+        if(includeVideo && !video) throw Error("Relink the rehearsal video first.");
+        const file = await root.TBProject.pack(project, r => sources.get(r.id)?.blob || (r.aid && H.getAudio(r.aid)),video);
+        const name = A.safeName(project.title,"My mix") + ".trimbench";
+        A.download(file,name);
+        status("Project download started for “" + name + "”. Open it from History on another computer.");
+      } catch (e) { status("Couldn't save the project. " + e.message,"warn"); }
+      finally { A.unbusy(); }
+    }
+    async function decodeSource(q) {
+      if (q.kind === "demo") {
+        await A.sleep(20);
+        const d = TD.generate();
+        return {chans:d.channels, sampleRate:d.sampleRate, numberOfChannels:2, length:d.length, duration:d.length/d.sampleRate};
+      }
+      if (!q.blob) throw Error("Audio unavailable");
+      return A.loadAudio(q.blob, q.title, PIECEWISE);
+    }
+    async function canReplace() {
+      await keeping;
+      if (!isOpen()) return true;
+      if (X.id && await save()) return true;
+      return confirm("The open mix couldn't be saved to History. Continue and discard its unsaved changes?");
+    }
+    async function openPortable(file) {
+      if (drag || !$("busy").hidden) return;
+      const epoch = X.epoch, before = snapshot(), next = new Map();
+      A.busy("Opening project",file.name);
+      try {
+        const {mix,tags,recs,video} = await root.TBProject.unpack(file);
+        // Stage audio outside X. Even a bad last recording leaves the open mix intact.
+        let seconds = 0;
+        for (const [k,r] of recs.entries()) {
+          A.busy("Reading " + r.title, (k+1) + " of " + recs.length);
+          const q = stub(r);
+          q.blob = r.blob;
+          const buf = await decodeSource(q);
+          if (Math.abs(buf.duration-r.dur) > .05) throw Error("The length of “" + r.title + "” doesn't match this project.");
+          if (!buf.long && q.kind !== "demo") seconds += buf.duration;
+          if (seconds > ROOM) throw Error("These recordings exceed the mix's memory limit.");
+          await fill(q,buf);
+          next.set(q.id,q);
+        }
+        const checkCurrent = () => {
+          if (epoch !== X.epoch || before !== snapshot()) throw Error("The open mix changed. Try opening the project again.");
+        };
+        checkCurrent();
+        if (!await canReplace()) return;
+        checkCurrent();
+        A.setMode("mix",true);
+        reset();
+        Object.assign(X,{id:H.newId(), created:Date.now(), mix, recs:next});
+        if(mix.video) mix.video.ref=H.newId();
+        const asset=video && {blob:video,aid:null};
+        if(asset) X.videos.set(mix.video.ref,asset);
+        A.busy("Saving a working copy","Keeping the project in local History…");
+        A.setTags(tags); A.changed(); fit();
+        const id = X.id;
+        // An unrelated recording can have the same filename, size and duration.
+        // Keep imported bytes under new keys, independent of other projects.
+        keeping = (async () => {
+          if(asset && video.size<=A.AUDIO_MAX){
+            try{const aid=H.newId();await H.putAudio(aid,video);asset.aid=aid;}catch{}
+          }
+          for (const q of next.values()) await keep(q,true);
+          if (X.id !== id) return;
+          const saved = await save();
+          const complete = saved && (!asset || asset.aid) && [...next.values()].every(r => r.aid || r.kind==="demo");
+          if (X.id === id) status(complete ? "Opened “" + file.name + "” as a new mix." :
+            "Opened the project. History couldn't keep every source. Keep your .trimbench file.", complete ? "" : "warn");
+          await A.prune(); await A.refreshRecent();
+        })().catch(() => status("Opened the project. Keep the file because History is unavailable.","warn"));
+        await keeping;
+      } catch (e) { status("Couldn't open the project. " + e.message,"warn"); }
+      finally { A.unbusy(); }
     }
     async function openSaved(rec) {
-      await save();
+      if (!await canReplace()) return;
       A.setMode("mix", true);
       reset();
       const me = X.epoch, mix = (rec.state && rec.state.mix) || blank(), lost = [];
+      if(mix.video && rec.videoAid){
+        const blob=await H.getAudio(rec.videoAid).catch(()=>null);
+        if(X.epoch!==me)return;
+        if(blob)X.videos.set(mix.video.ref,{blob,aid:rec.videoAid});
+      }
       for (const [k, r] of (rec.recs || []).entries()) {
         const q = stub(r);
         X.recs.set(q.id, q);
         A.busy("Opening " + rec.title, rec.recs.length > 1 ? `${r.title} (${k + 1} of ${rec.recs.length})` : r.title);
         try {
-          if (r.kind === "demo") { await A.sleep(20); const d = TD.generate(); await fill(q, { chans: d.channels, sampleRate: d.sampleRate, numberOfChannels: 2, length: d.length, duration: d.length / d.sampleRate }); }
-          else {
-            q.blob = (r.aid && await H.getAudio(r.aid)) || null;
-            if (!q.blob) throw new Error("not kept");
-            await fill(q, await A.loadAudio(q.blob, r.title, PIECEWISE));
-          }
+          q.blob = (r.aid && await H.getAudio(r.aid)) || null;
+          await fill(q, await decodeSource(q));
         } catch (e) { if (!q.blob) q.aid = null; lost.push(r.title); }
         if (X.epoch !== me) return;
       }
       A.unbusy();
       A.setMode("mix", true);
-      Object.assign(X, { mix, id: rec.id, created: rec.created || Date.now(), exported: rec.exported || 0 });
+      const copy = rec.snapshot;
+      Object.assign(X, { mix, id: copy ? H.newId() : rec.id, created: copy ? Date.now() : rec.created || Date.now(),
+        exported: copy ? 0 : rec.exported || 0, fromSnapshot: copy || rec.fromSnapshot || null });
       A.setTags(rec.tags);
       A.changed();
       fit();
-      save();
+      const saved = await save();
+      if (copy && saved) A.prune().catch(() => {});
       A.refreshRecent();
       if (lost.length) status(`Reopened "${rec.title}", but the audio of ${lost.length === 1 ? `"${lost[0]}"` : plural(lost.length, "recording", "recordings")} wasn't kept. Use the button next to it in the list to get it back.`, "warn");
-      else status(`Reopened "${rec.title}" as you left it.`);
+      else if (copy && saved) status("Opened a working copy of “" + copy + "”.");
+      else if (saved) status(`Reopened "${rec.title}" as you left it.`);
     }
 
     return {
-      X, PIECEWISE, isOpen, has, length, outputLength, span, title, snapshot, restore, changed, resized: renderHeads, renderBin, renderBar,
+      X, PIECEWISE, isOpen, has, length, outputLength, overTime: forms.overTime, span, title, snapshot, restore, changed, resized: renderHeads, renderBin, renderBar,
       draw, overlay, drawOverview, fit, zoomSel, down, move, up, leave, dblclick, wheel, contextmenu, key, dragging: () => !!drag,
       addFiles, addAudio, receive, demoMix, pickFiles, splitHere, trimHere, smoother,
       // where something dropped from outside the window should go
       dropAt(e) { const { x, y } = spot(e), h = isOpen() && x >= 0 && y >= 0 ? hit(x, y) : null; return h && h.track ? { t: Math.max(0, timeAt(x)), track: h.track.id } : null; },
       targets: picked, nameOf, recOf: (c) => X.recs.get(c.rec), hearing, setSound, applyToAll, setMatch: (on) => edit(() => { X.mix.match = on; }), fadeHint,
-      job, need, hearings, wantsMeasuring, notes, save, saveSoon, openSaved,
+      job, need, hearings, wantsMeasuring, notes, save, saveSoon, openSaved, saveVersion, savePortable, openPortable,
       async setExported(id) { // another mix may have been opened since
         if (id === X.id) { X.exported = Date.now(); return save(); }
         const p = id && await H.get(id);
         if (p) await H.put({ ...p, exported: Date.now() });
       },
-      aids: () => [...X.recs.values()].map((r) => r.aid).filter(Boolean),
+      aids: () => [...X.recs.values(),...X.videos.values()].map((r) => r.aid).filter(Boolean),
       // History let go of this mix (or, without an id, of everything). It stays open, and is kept again once something is added.
-      forget(id) { if (id && id !== X.id) return; X.id = null; for (const r of X.recs.values()) r.aid = null; },
+      forget(id) { if (id && id !== X.id) return; X.id = null; for (const r of [...X.recs.values(),...X.videos.values()]) r.aid = null; },
     };
   };
 })(typeof self !== "undefined" ? self : globalThis);

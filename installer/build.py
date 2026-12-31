@@ -25,7 +25,7 @@ import urllib.request
 import zipfile
 import zlib
 
-VERSION = "3.0"
+VERSION = "4.0"
 # The official "embeddable" Python from python.org is bundled so Trim Bench's helper
 # (YouTube, saving into folders) runs on PCs without Python.
 PYTHON_VERSION = "3.14.11"
@@ -122,9 +122,16 @@ def bundled_python():
         with zipfile.ZipFile(archive) as z:
             z.extractall(folder)
     # make sure these really are the Python Software Foundation's signed files
-    ps = ("$s = Get-AuthenticodeSignature -FilePath '{}'; "
-          "'{{0}}|{{1}}' -f $s.Status, $s.SignerCertificate.Subject").format(os.path.join(folder, "pythonw.exe"))
-    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], capture_output=True, text=True).stdout.strip()
+    # Windows PowerShell must load its own security module, even when a
+    # PowerShell 7 parent supplied a different module path to Python.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["TRIMBENCH_PYTHONW"] = os.path.join(folder, "pythonw.exe")
+    ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:TRIMBENCH_PYTHONW -ErrorAction Stop; "
+          "'{0}|{1}' -f $s.Status, $s.SignerCertificate.Subject")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps], env=env, capture_output=True, text=True)
+    if result.returncode or result.stderr:
+        raise SystemExit("Unable to check the embedded Python signature: " + result.stderr.strip())
+    out = result.stdout.strip()
     if not out.startswith("Valid|") or "Python Software Foundation" not in out:
         raise SystemExit("pythonw.exe in the embeddable package is not validly signed: " + out)
     print("bundling Python", PYTHON_VERSION, "(signature:", out.split("|")[1].split(",")[0] + ")")
