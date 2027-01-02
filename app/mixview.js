@@ -525,6 +525,21 @@
         ctx.lineTo(x, b.b0); ctx.closePath(); ctx.fillStyle = C.well; ctx.globalAlpha = dim * 0.4; ctx.fill();
       }
 
+      // Show muted audio separately from its editable volume line.
+      for (const s of c.silences || []) {
+        const left = Math.max(x0, A.tToX(M.toMix(c, s.a))), right = Math.min(x0 + w, A.tToX(M.toMix(c, s.b)));
+        if (left >= right) continue;
+        ctx.globalAlpha = dim;
+        ctx.fillStyle = C.well; ctx.fillRect(left, b.b0, right - left, b.y1 - b.b0);
+        ctx.fillStyle = A.hatch(ctx); ctx.fillRect(left, b.b0, right - left, b.y1 - b.b0);
+        ctx.fillStyle = C.muted;
+        if (right - left >= 52) {
+          ctx.font = `600 11px ${C.font}`; ctx.textBaseline = "middle"; ctx.textAlign = "center";
+          ctx.fillText("Silent", (left + right) / 2, mid + 4);
+          ctx.textAlign = "left";
+        } else ctx.fillRect(left, mid, right - left, 1);
+      }
+
       // the volume line and its points
       const hot = hover && hover.c && hover.c.id === c.id && (hover.kind === "line" || hover.kind === "point"), yAt = (x) => vToY(b, volumeAt(c, M.toRec(c, v.t0 + (x / W) * (v.t1 - v.t0))));
       ctx.globalAlpha = dim * (on || hot || c.line ? 0.95 : 0.4);
@@ -754,7 +769,12 @@
       if (d.kind === "mark") {
         if (!d.moved) { X.mark = null; select(d.id ? [d.id] : []); A.seek(d.edge ?? seekTime(d.x0)); }
         else if (!X.mark || X.mark.t1 - X.mark.t0 < 0.02) X.mark = null;
-        else { select([]); status(`Marked ${fmt(X.mark.t1 - X.mark.t0, 2)} on ${trackName(d.track)}. Press Enter to play, or right-click for more.`); }
+        else {
+          select([]);
+          const action = M.silenceAction(X.mix, X.mark);
+          const hint = action ? `Click ${action === "restore" ? "Restore" : "Silence"} or press Enter to listen.` : "No audio on this track here.";
+          status(`Marked ${fmt(X.mark.t1 - X.mark.t0, 2)} on ${trackName(d.track)}. ${hint}`);
+        }
         refresh();
         return;
       }
@@ -807,7 +827,9 @@
       let list;
       if (inMark) {
         const loud = (db) => () => edit(() => { for (const c of M.on(X.mix, m.track)) { const a = Math.max(m.t0, c.at), b = Math.min(m.t1, M.endOf(c)); if (b - a > 0.05) M.rideStretch(c, M.toRec(c, a), M.toRec(c, b), db); } });
-        list = [["Play this stretch", "Enter", playMark], ["Cut", "Ctrl+X", cut], ["Copy", "Ctrl+C", copy], ["Delete", "Delete", del], null, ["Quieter here", "", loud(-6)], ["Louder here", "", loud(3)]];
+        const action = M.silenceAction(X.mix, m);
+        list = [["Play this stretch", "Enter", playMark], [action === "restore" ? "Restore sound" : "Silence selection", "", toggleSilence, !action],
+          ["Cut", "Ctrl+X", cut], ["Copy", "Ctrl+C", copy], ["Delete", "Delete", del], null, ["Quieter here", "", loud(-6)], ["Louder here", "", loud(3)]];
       } else if (h.c) {
         const c = h.c;
         if (!X.sel.has(c.id)) select([c.id]);
@@ -884,6 +906,21 @@
       return true;
     }
     function cut() { if (copy()) { del(); status("Cut. Ctrl+V puts it at the playhead."); } }
+    function syncSilence() {
+      const button = $("btnSilence"), action = M.silenceAction(X.mix, X.mark), restore = action === "restore";
+      button.disabled = !action;
+      button.querySelector("span").textContent = restore ? "Restore" : "Silence";
+      button.querySelector("use").setAttribute("href", restore ? "#i-audible" : "#i-silence");
+      button.title = action ? `${restore ? "Restore sound in" : "Silence"} only the highlight on ${trackName(X.mark.track)}. All timing stays the same.`
+        : "Drag across one track to silence that section without moving any music";
+    }
+    function toggleSilence() {
+      const m = X.mark, action = M.silenceAction(X.mix, m);
+      if (!action) return;
+      const restore = action === "restore";
+      if (!edit(() => M.silenceStretch(X.mix, m, restore))) return;
+      status(`${restore ? "Restored sound" : "Silenced the highlight"} on ${trackName(m.track)}. Timing unchanged. Enter plays the selection. Ctrl+Z undoes it.`);
+    }
     function del() {
       const m = X.mark, n = X.sel.size;
       if (!m && !n) { status("Select a piece or drag across the waveform to highlight a stretch to delete."); return; }
@@ -1228,6 +1265,7 @@
     $("mixClose").onchange = () => { X.close = A.PREFS.mixClose = $("mixClose").checked; A.savePrefs(); status(X.close ? "When you delete or shorten something, the pieces joined to it move up. Pasting makes room." : "Everything else stays where it is when you delete, shorten or paste."); };
     $("mixSoft").onchange = () => { edit(() => { X.mix.soft = +$("mixSoft").value; }); status(X.mix.soft ? `Layers now rise and sink away over ${X.mix.soft} s, unless a piece has its own fade.` : "Layers start and stop at full volume, unless a piece has its own fade."); };
     $("btnSmooth").onclick = smoother;
+    $("btnSilence").onclick = toggleSilence;
     $("mixNew").onclick = async () => { await save(); reset(); A.changed(); A.refreshRecent(); status("Started a new mix. The last one is in History."); };
     function reset() {
       A.stopPlay();
@@ -1443,7 +1481,7 @@
     return {
       X, PIECEWISE, isOpen, has, length, outputLength, overTime: forms.overTime, span, title, snapshot, restore, changed, resized: renderHeads, renderBin, renderBar,
       draw, overlay, drawOverview, fit, zoomSel, down, move, up, leave, dblclick, wheel, contextmenu, key, dragging: () => !!drag,
-      addFiles, addAudio, receive, demoMix, pickFiles, splitHere, trimHere, smoother,
+      addFiles, addAudio, receive, demoMix, pickFiles, splitHere, trimHere, smoother, syncSilence,
       // where something dropped from outside the window should go
       dropAt(e) { const { x, y } = spot(e), h = isOpen() && x >= 0 && y >= 0 ? hit(x, y) : null; return h && h.track ? { t: Math.max(0, timeAt(x)), track: h.track.id } : null; },
       targets: picked, nameOf, recOf: (c) => X.recs.get(c.rec), hearing, setSound, applyToAll, setMatch: (on) => edit(() => { X.mix.match = on; }), fadeHint,

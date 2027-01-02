@@ -1,4 +1,4 @@
-# Trim Bench 4.0
+# Trim Bench 4.1
 
 Build a karate form soundtrack from several songs. [Merge songs](#merge-songs-for-a-routine) lets you hear both sides of each cut and adjust the transition. Use [Form tools](#form-tools) to lock hits to movements, fit a time limit and rehearse with video.
 
@@ -143,7 +143,7 @@ In **Edit & mix**, open **History** (Ctrl+H) after applying edits.
 - **Save snapshot…** keeps a named version, such as “Before shortening the opening”. **Open copy** creates an editable mix and leaves the snapshot intact. Rename or remove versions in History. The snapshot shares audio kept on this computer. If History cannot store a source, use a portable project instead.
 - **Save project** (Ctrl+S) downloads a single **.trimbench** file containing the current mix, its full library of original recordings, effects, cues, tags, levels and timing. The file can be much larger than the finished track. A built-in demo is regenerated on open. Separate snapshots and the undo stack stay out of the file.
 - The video name and offset travel with the project. The video itself stays local by default. To take it with you, check **Include video** in History before using **Save project**. This includes the complete original video file with its audio. Ctrl+S always leaves out the video.
-- On another computer, open Trim Bench 4.0, choose **History → Open project…** and select the file. It opens as a new mix. Keep the project file as a backup. To play the routine in a regular music player use **Export → Export mix**.
+- On another computer, choose **History → Open project…** and select the file. It opens as a new mix. Use Trim Bench 4.1 or later on both computers if you used **Silence**. Version 4.0 plays those sections at their original volume. To play the routine in a regular music player, use **Export → Export mix**.
 
 ### Build from a library
 
@@ -219,6 +219,7 @@ A timeline with tracks, for putting songs and pieces of songs together without a
 
 - Drag the playhead or click and drag on the time ruler below the tracks to seek. Playback pauses while you drag and resumes on release if it was playing. Click the start of a waveform to go to its exact start. `Home` goes to the start of the mix.
 - Drag across a waveform in either direction to highlight a stretch of one track. Hold Shift to start on the playhead, a volume line or a handle. Press `Enter` to hear the highlight or `L` to loop it.
+- To hear Track 2 alone, highlight the part of Track 1 you want to mute and click **Silence** beside **Split at playhead**. The striped section stays silent in playback and export. Both tracks stay in time, even with **Close gaps** on. Press `Enter` to check the result. Click **Restore** with the silent section highlighted to bring the sound back, or press `Ctrl+Z` to undo.
 - Drag a piece by its title strip to move it along its track or onto another one. Dragging it below the last track makes a new track.
 - Drag a handle at either end of the title strip to trim the piece, or press `[` or `]` to trim it at the playhead. `S` splits the piece there.
 - `Ctrl+X`, `Ctrl+C`, `Ctrl+V`, `Ctrl+D` (duplicate) and `Delete` work on the selected pieces or the marked stretch. Right-click offers these and a few more.
@@ -323,10 +324,10 @@ This makes `dist/TrimBench-<version>-Setup.exe`, a self-extracting package built
 - **Without Python:** `--no-python` makes a small package that relies on the PC's own Python.
 - **Not committed:** `dist/` and `installer/.cache/`.
 
-To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`. Build, test, commit and push the changes. Replace 4.0 in the example below with the new version number.
+To publish a new version, raise the version in `trim_bench.py`, `installer/build.py`, `installer/install.ps1` and the About box in `app/index.html`. Build, test, commit and push the changes. Replace 4.1 in the example below with the new version number.
 
 ```
-gh release create v4.0 dist/TrimBench-4.0-Setup.exe dist/TrimBench-4.0-Windows.zip --title "Trim Bench 4.0" --draft
+gh release create v4.1 dist/TrimBench-4.1-Setup.exe dist/TrimBench-4.1-Windows.zip --title "Trim Bench 4.1" --draft
 ```
 
 Verify the two attachments, then publish the draft as the latest release. The download link above follows the latest release.

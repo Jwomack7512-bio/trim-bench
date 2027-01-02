@@ -20,6 +20,8 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M19 5.5v13L9 12z" fill="currentColor"/></symbol>
     <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></symbol>
+    <symbol id="i-silence" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM16 9l6 6m0-6-6 6"/></symbol>
+    <symbol id="i-audible" viewBox="0 0 24 24"><path d="M11 4 5 9H2v6h3l6 5zM15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
     <symbol id="i-merge" viewBox="0 0 24 24"><path d="M4 7h5l3 5-3 5H4"/><path d="M20 7h-5l-3 5 3 5h5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
@@ -185,6 +187,7 @@
     <button class="tbtn" id="btnSetIn" title="Move the start of the selected song to the playhead ( [ )"><svg><use href="#i-bracket-in"/></svg><span>Start here</span></button>
     <button class="tbtn" id="btnSetOut" title="Move the end of the selected song to the playhead ( ] )"><svg><use href="#i-bracket-out"/></svg><span>End here</span></button>
     <button class="tbtn not-trim" id="btnSplitHere" title="Cut the song in two at the playhead (S)"><svg><use href="#i-scissors"/></svg><span>Split at playhead</span></button>
+    <button class="tbtn mix-only" id="btnSilence" title="Drag across one track to silence that section without moving any music" disabled><svg aria-hidden="true"><use href="#i-silence"/></svg><span>Silence</span></button>
     <button class="tbtn mix-only" id="btnSmooth" title="Smoother join: moves the cut between two pieces to the beats near it that sound most alike, and plays it. Press again for the next best (J)"><svg><use href="#i-smooth"/></svg><span>Smoother join</span></button>
     <div class="spacer"></div>
     <span class="hover" id="hoverTime"></span>
@@ -839,7 +842,7 @@
 
 <dialog id="dlgAbout" class="dlg">
   <form method="dialog">
-    <h3>Trim Bench 4.0</h3>
+    <h3>Trim Bench 4.1</h3>
     <p>Cut music out of long recordings: open a file or a YouTube link, let Trim Bench find the songs, check the cuts, adjust how they sound, and export each song as its own tagged file. Or layer songs in Edit &amp; mix and blend them into one.</p>
     <p class="hint">Decoding, analysis and encoding all happen on this computer, with no internet needed. MP3 encoding uses lamejs (LGPL, from the LAME project); YouTube downloads use yt-dlp.</p>
     <div class="dlgbtns"><button class="tbtn primary" value="ok">Close</button></div>

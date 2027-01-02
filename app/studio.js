@@ -28,6 +28,7 @@
       for (let k=Math.floor(p.at/step); k<Math.min(n,Math.ceil((p.at+p.n)/step)); k++) {
         const l = Math.max(0,k*step-p.at), r = Math.min(p.n,(k+1)*step-p.at);
         const t = (l+r)*.5, ix = p.at+t;
+        if (p.marks.some(m => m.at <= t && t < m.until)) continue;
         const from = Math.floor((p.seg.a+l*p.speed)/unit), to = Math.ceil((p.seg.a+r*p.speed)/unit);
         let sum = 0;
         for(let j=from;j<to;j++) sum += prep.env[j] || 0;

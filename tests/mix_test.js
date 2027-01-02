@@ -36,6 +36,38 @@ const legal = (m) => m.tracks.every((t) => { const l = M.on(m, t.id); return l.e
 
 /* ------------------------------------------------------------ what plays */
 part(async () => {
+  const m = mixOf([1, "a", 1, 7, 0, { line: [{ t: 1, v: .65 }, { t: 5, v: .5 }] }],
+    [1, "b", 2, 7, 5], [1, "a", 7, 9, 10], [2, "tone", 0, 10, 0]);
+  m.soft = 0;
+  M.addCue(m, "Kick", 4, "lock", new Set([m.clips[0].id]));
+  const before = structuredClone(m), original = await play(m), mark = { track: 1, t0: 3, t1: 7 };
+  const alone = await play(mixOf([2, "tone", 0, 10, 0]));
+  check("silence needs highlighted audio", !M.silenceAction(m, null) && !M.silenceAction(m, { track: 2, t0: 10, t1: 12 }));
+  M.silenceStretch(m, mark);
+  check("only the marked track changes, with no ripple or cue movement", !M.conflict(m) && where(m) === where(before)
+    && JSON.stringify(m.clips[3]) === JSON.stringify(before.clips[3]) && M.lengthOf(m) === 12 && M.silenceAction(m, mark) === "restore");
+  const full = await play(m, { block: 8192 }), partial = await play(m, { from: 4*SR, to: 7*SR });
+  check("only track 2 plays in both channels across a silenced crossfade", [0,1].every(i =>
+    same(full[i].subarray(3*SR,7*SR), alone[i].subarray(3*SR,7*SR)) && same(partial[i], alone[i].subarray(4*SR,7*SR))));
+  check("audio on either side is unchanged outside the click tapers", [0,1].every(i =>
+    same(full[i].subarray(0,3*SR-240), original[i].subarray(0,3*SR-240)) && same(full[i].subarray(7*SR+240), original[i].subarray(7*SR+240))));
+  M.silenceStretch(m, { track: 1, t0: 4, t1: 5 }, true);
+  check("restore can reopen just part of a silent section", m.clips[0].silences.length === 2 && M.silenceAction(m, mark) === "silence");
+  M.silenceStretch(m, mark);
+  M.silenceStretch(m, mark, true);
+  check("restore preserves volume points, locks and original clip data", JSON.stringify(m) === JSON.stringify(before));
+  const fast = mixOf([1, "a", 2, 10, 0, { fx: { speed: 2 } }], [1, "b", 3, 6, 4]);
+  M.silenceStretch(fast, { track: 1, t0: 1, t1: 4 });
+  M.split(fast, fast.clips[0].id, 2);
+  const rendered = await play(fast);
+  check("speed changes, seamless splits and join lead-ins respect the highlight", rendered[0].subarray(SR,4*SR).every(v => !v)
+    && rms(rendered[0], 0, SR/2) > .01 && rms(rendered[0], 5*SR) > .01);
+  M.silenceStretch(fast, { track: 1, t0: 0, t1: 8 });
+  const tail = await play(fast);
+  check("silencing the entire track retains its full duration", tail[0].length === 7*SR && tail.every(ch => ch.every(v => !v)));
+});
+
+part(async () => {
   const original = mixOf([1, "a", 1, 7, 0, { fx: { fi: .1, fo: .8 } }], [1, "b", 3, 8, 6, { fx: { fi: .5, fo: .4 } }], [1, "a", 9, 12, 11]);
   const draft = M.sequence(original, 1), [p, c, z] = draft.clips, base = { p: { ...p }, c: { ...c } };
   const change = (gap, hold) => M.transition(draft, 0, base, gap, hold, { b: 16 }, { a: 0 });

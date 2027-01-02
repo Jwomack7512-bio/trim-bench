@@ -74,6 +74,15 @@
       check(items.get(c.item) === c.rec && tracks.has(c.track) && num(c.at));
       effects(c.fx);
       options(c,["effect"]);
+      if ("silences" in c) {
+        check(list(c.silences));
+        let end = 0;
+        for (const s of c.silences) {
+          range(s,c.rec);
+          check(s.a >= end);
+          end = s.b;
+        }
+      }
       if (c.line) {
         check(list(c.line));
         let t = 0;

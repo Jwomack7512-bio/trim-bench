@@ -874,6 +874,7 @@
       for (const id of [...TRANSPORT, "btnSmooth", "mixArrange"]) $(id).disabled = !has;
       $("mixArrange").disabled = !MX.isOpen();
       $("btnZoomSel").disabled = !MX.X.sel.size && !MX.X.mark;
+      MX.syncSilence();
       syncExport();
       return;
     }

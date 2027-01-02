@@ -162,8 +162,14 @@ module.exports = async (call, evaluate) => {
   await check('el("btnPlay").title.startsWith("Pause")', "resume playback after dragging the moving playhead");
   await until(`el("lcdTime").textContent > "${at80}"`);
   await run('click("btnStop"); click("btnHome")');
+  await check('el("btnSilence").disabled && el("btnSilence").querySelector("span").offsetWidth', "Silence is visible and needs a highlight");
   await drag(110, 40, body);
   await check('el("statusMsg").textContent.startsWith("Marked ") && !q("#binBody .active") && !el("btnZoomSel").disabled', "drag backwards across waveform to highlight a stretch");
+  await check('!el("btnSilence").disabled && el("btnSilence").title.includes("Track 1")', "Silence targets the marked track");
+  await run('window.savedLength=el("lcdTotal").textContent; click("btnSilence")');
+  await check('el("btnSilence").textContent==="Restore" && savedLength===el("lcdTotal").textContent && el("mixClose").checked', "silence ignores Close gaps and keeps the highlight");
+  await run('click("btnSilence")');
+  await check('el("btnSilence").textContent==="Silence" && el("statusMsg").textContent.includes("Restored sound")', "restore the same selection in place");
   await run('click("mixArrange"); click("rtMark")');
   await check('!el("rtMark").hidden && el("rtIn").value !== "0:00.000" && !el("rtApply").disabled', "use a timeline highlight as an excerpt");
   await run('click("rtCancel")');
@@ -245,6 +251,41 @@ module.exports = async (call, evaluate) => {
   await run('click("rtCancel")');
   await until('el("saveState").textContent === "Saved"');
   await check('TBHistory.list().then(list => list.some(x => x.title === "My mix" && x.duration === 6 && x.state.mix.clips[1].at === 3 && x.state.mix.clips[0].b === 2.5))', "History saved transition timing, cancel kept earlier order");
+  // Move the second tone to track 2 at zero, then silence the middle of track 1.
+  await run('click("btnHome"); click("btnZoomFit"); setField(el("mixSoft"),"0")');
+  const [px, lane] = await run('[el("wave").getBoundingClientRect().width/8, q("#trackList .thead").offsetHeight]');
+  await mouse("mousePressed",4*px,10,1);
+  await mouse("mouseMoved",px,lane+10,1);
+  await mouse("mouseReleased",px,lane+10,0);
+  await check('el("lcdTotal").textContent.includes("0:03")', "two tracks start together");
+  await drag(0.6*px, 1.9*px, lane-12, 1);
+  await run('click("btnSilence")');
+  await until('el("saveState").textContent === "Saved"');
+  await check(`TBHistory.list().then(rows => rows.some(x => x.title==="My mix" && x.duration===3 &&
+    x.state.mix.clips[0].silences?.length===1 && !x.state.mix.clips[1].silences && x.state.mix.clips.every(c=>c.at===0)))`, "saved silence affects only the highlighted track");
+  await run('window.lastWave=null; click("btnShowExport"); click("btnExport")');
+  await until("!!lastWave");
+  await check(`(async () => {
+    const wav = await new OfflineAudioContext(2,1,48000).decodeAudioData(await lastWave.arrayBuffer());
+    const ch = wav.getChannelData(0);
+    function amplitude(hz, start) {
+      let x=0,y=0;
+      for(let i=start*48000; i<start*48000+9600; i++){
+        const phase=2*Math.PI*i*hz/48000;
+        x+=ch[i]*Math.sin(phase); y+=ch[i]*Math.cos(phase);
+      }
+      return Math.hypot(x,y)/4800;
+    }
+    return wav.length===3*48000 && amplitude(220,.25)>.01 && amplitude(220,1)<.0001 &&
+      amplitude(430,1)>.01 && amplitude(220,2)>.01;
+  })()`, "export plays Track 2 alone in the highlight and Track 1 returns on time");
+  await run('click("btnUndo")');
+  await until('el("saveState").textContent === "Saved"');
+  await check('TBHistory.list().then(rows => rows.some(x => x.title==="My mix" && x.duration===3 && x.state.mix.clips.every(c=>!c.silences)))', "one Undo restores the original layers");
+  for (const width of [760,900,1041,1360,1440]) {
+    await size(width);
+    await check('el("btnSilence").querySelector("span").offsetWidth && el("btnZoomFit").getBoundingClientRect().right <= innerWidth && q(".transport").offsetHeight < 60', "Silence fits the toolbar at "+width);
+  }
   assert.deepEqual(await run("errors"), []);
   console.log("PASS  editor");
 };

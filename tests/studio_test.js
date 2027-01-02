@@ -36,6 +36,8 @@ assert.ok(T.energy(M.job(alt),recs,160).every(v=>v===0));
 alt.tracks[1].mute=false;
 const z=T.energy(M.job(alt),recs,160);
 assert.ok(z[80]>.9 && !z[90]);
+M.silenceStretch(alt, {track:2,t0:7,t1:8.4});
+assert.equal(T.energy(M.job(alt),recs,160)[80],0);
 assert.ok(T.sections(T.smooth(new Float32Array(7200)),3600).every(r=>r.label==="Quiet"));
 const levels=Float32Array.from({length:160},(_,i)=>i<40?.25:i<80?.97:i<120?.25:.97);
 const rows=T.sections(levels,40,[.1,10.1,20.1,30.1]);

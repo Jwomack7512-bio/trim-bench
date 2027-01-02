@@ -10,6 +10,7 @@ async function test() {
   const c = M.put(m,{rec:rec.id,track:1,at:2,a:.1,b:4,item:item.id,fx});
   M.addCue(m,"First kick",3,"lock");
   M.rideStretch(c,1,2,-3);
+  M.silenceStretch(m,{track:1,t0:2.5,t1:3.5});
   const record = {state:{mix:m},tags:{album:"Test",artist:"Karate",year:"2026"},recs:[rec]};
   const file = new Blob(["audio source"]);
   const encoded = await P.pack(record,()=>file);
@@ -21,7 +22,7 @@ async function test() {
   assert.ok(!(await encoded.text()).includes("secret-history-id"));
   assert.ok(!(await encoded.text()).includes("private-link"));
   assert.equal(M.conflict(result.mix),"");
-  console.log("PASS  project round trip retains effects, automation, multipart sources and cue locks");
+  console.log("PASS  project round trip retains effects, silence, automation, multipart sources and cue locks");
   await assert.rejects(P.pack(record,()=>null),/Restore/);
   await assert.rejects(P.unpack(new Blob(["ordinary audio file"])),/Select/);
   await assert.rejects(P.unpack(encoded.slice(0,-1)),/missing some audio/);
@@ -61,6 +62,8 @@ async function test() {
     data=>data.mix.bin[0].parts[0].a=45,
     data=>data.mix.cues[0].at+=1,
     data=>data.mix.clips[0].line[1].v=33,
+    data=>data.mix.clips[0].silences=[{a:1,b:2},{a:1.5,b:3}],
+    data=>data.mix.clips[0].silences=[{a:1,b:30}],
     data=>data.recs[0].kind="youtube",
     data=>data.recs[0].size=-1,
   ]) await assert.rejects(P.unpack(change(edit)),/invalid/);

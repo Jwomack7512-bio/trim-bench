@@ -847,7 +847,8 @@ self.onmessage = (ev) => {
   //        fi/fo  fade over the start and end of the whole output
   // piece: { n, off?, gain?, line?, fi?, fo?, bi?, bo?, marks?, xin?, xout?, chain?, inN?, inFrom?, pre? }
   //        n      its full length; off: where in it the audio we push starts
-  //        marks  [{ at, l, r }] cut points that get a short click-free taper before (l) and after (r)
+  //        marks  [{ at, l, r }] cut points with a short taper before (l) and after (r),
+  //               or { at, until } for a silent interval with a taper on each side
   //        xin/xout  samples that overlap the piece before / after it (crossfade).
   //                  A piece's own fade (fi/fo) replaces the crossfade's curve on that side.
   //        line   volume points (see lineAt), t in samples from the start of the piece
@@ -886,9 +887,11 @@ self.onmessage = (ev) => {
       const b = a + ch[0].length;
       for (const x of ch) {
         for (const m of p.marks) {
-          if (m.at - T >= b || m.at + T <= a) continue;
-          if (m.l) for (let k = Math.max(0, m.at - b), e = Math.min(T, m.at - a); k < e; k++) x[m.at - 1 - k - a] *= k / T;
-          if (m.r) for (let k = Math.max(0, a - m.at), e = Math.min(T, b - m.at); k < e; k++) x[m.at + k - a] *= k / T;
+          const end = m.until ?? m.at;
+          if (m.at - T >= b || end + T <= a) continue;
+          if (m.until != null) x.fill(0, Math.max(0, m.at - a), Math.max(0, end - a));
+          if (m.l || m.until != null) for (let k = Math.max(0, m.at - b), e = Math.min(T, m.at - a); k < e; k++) x[m.at - 1 - k - a] *= k / T;
+          if (m.r || m.until != null) for (let k = Math.max(0, a - end), e = Math.min(T, b - end); k < e; k++) x[end + k - a] *= k / T;
         }
         if (p.gain !== 1) for (let i = 0; i < x.length; i++) x[i] *= p.gain;
         if (p.bi && !p.cfi) for (let i = a, e = Math.min(b, p.bi.n); i < e; i++) x[i - a] *= blendGain((i + 0.5) / p.bi.n, p.bi.like);

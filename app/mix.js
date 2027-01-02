@@ -6,11 +6,12 @@
           soft   seconds a layer takes to rise and to sink away; match: bring every piece to the same loudness
           n      the last id given out
    track: { id, name, gain (dB), mute, solo }
-   piece: { id, track, rec, a, b, at, of, fx?, line? }
+   piece: { id, track, rec, a, b, at, of, fx?, line?, silences? }
           rec    which recording; a, b: from where to where in it, in seconds; at: where it starts in the mix
           of     { a, b } the stretch it was taken from. Loudness and noise are judged on that, so cutting a piece up
                  never changes how it sounds
           fx     sound settings, the same as for a song or a section
+          silences   muted intervals { a, b } in the recording, independent of fades and volume points
           line   volume points { t, v }: t in the recording, so they stay with the music (v: see lineAt in dsp.js).
                  Points outside a..b still count for the slope up to the edge. */
 (function (root, factory) {
@@ -233,6 +234,42 @@
     shift(mix, c.track, next, Math.max(close && next.at <= was.end + TOUCH ? endOf(c) - was.end : 0, endOf(c) - most(list, c, next) - next.at), list);
   }
 
+  // A highlight belongs to one track. Include both sides of a crossfade, but
+  // never mute a gap or change a clip's position, length or automation.
+  function markedAudio(mix, mark) {
+    const spans = [];
+    if (!mark) return spans;
+    for (const c of mix.clips) {
+      if (c.track !== mark.track) continue;
+      const a = Math.max(c.a, toRec(c, mark.t0)), b = Math.min(c.b, toRec(c, mark.t1));
+      if (b - a > 1e-8) spans.push({ c, a, b });
+    }
+    return spans;
+  }
+  function silenceAction(mix, mark) {
+    const spans = markedAudio(mix, mark);
+    if (!spans.length) return null;
+    return spans.every(({ c, a, b }) => c.silences?.some((s) => s.a <= a + 1e-8 && s.b >= b - 1e-8)) ? "restore" : "silence";
+  }
+  function silenceStretch(mix, mark, restore = false) {
+    for (let { c, a, b } of markedAudio(mix, mark)) {
+      const spans = [];
+      for (const s of c.silences || []) {
+        if (s.b < a || s.a > b) spans.push(s);
+        else if (restore) {
+          if (s.a < a) spans.push({ a: s.a, b: a });
+          if (s.b > b) spans.push({ a: b, b: s.b });
+        } else {
+          a = Math.min(a, s.a);
+          b = Math.max(b, s.b);
+        }
+      }
+      if (!restore) spans.push({ a, b });
+      if (spans.length) c.silences = spans.sort((p, q) => p.a - q.a);
+      else delete c.silences;
+    }
+  }
+
   /* -------------------------------------------------------- volume points */
   const seen = (c, p) => p.t >= c.a - 1e-6 && p.t <= c.b + 1e-6;
   // Add a point. The first one on a piece pins both ends down, so only what's in between changes. Returns its place.
@@ -298,6 +335,25 @@
   }
 
   /* ----------------------------------------------- what the engine has to play */
+  // Convert clip-local silence to exact output samples. A seamless run may
+  // contain several split clips. The short lead-in of a join plays under the
+  // preceding clip and must respect its silences too.
+  function silenceMarks(p, run, previous) {
+    const start = Math.round(run[0].at * SR);
+    function mute(from, to) {
+      const at = Math.max(0, from - p.at), until = Math.min(p.n, to - p.at);
+      if (at < until) p.marks.push({ at, until });
+    }
+    if (previous && p.at < start) {
+      for (const m of previous.marks) if (m.until != null) mute(previous.at + m.at, Math.min(start, previous.at + m.until));
+    }
+    for (const c of run) for (const s of c.silences || []) {
+      const a = Math.max(c.a, s.a), b = Math.min(c.b, s.b);
+      if (a >= b) continue;
+      const last = c === run[run.length - 1] && b === c.b;
+      mute(Math.round(toMix(c, a) * SR), last ? p.at + p.n : Math.round(toMix(c, b) * SR));
+    }
+  }
   // The mix in samples: { total, parts, fi, fo, limit, plain }.
   // recLen(rec): length of a recording in seconds; edge: fade for the very start and end (the setting in Export)
   // part: { at, n, rec, seg: { a, b }, inN, chain, speed, fx, gain (dB), line, fi, fo, bi, bo, marks, of, ids }
@@ -325,6 +381,7 @@
         } else if (!p.fi && p.seg.a > 0) p.marks.push({ at: 0, r: true }); // cut out of the middle of a recording: no click
         if (!e.out.meets && !p.fo && z.b < recLen(c.rec) - 1e-3) p.marks.push({ at: p.n, l: true });
         if (c.line && c.line.length) p.line = c.line.map((q) => ({ t: (q.t * SR - p.seg.a) / speed, v: q.v }));
+        silenceMarks(p, run, was);
         parts.push(p);
         was = p;
       }
@@ -334,7 +391,7 @@
     const total = parts.reduce((m, p) => Math.max(m, p.at + p.n), 0), F = edge > 0 && total > 8 ? Math.max(2, Math.min(Math.round(edge * SR), Math.floor(total / 3))) : 0;
     let far = 0, layered = false;
     for (const p of parts) { if (p.at < far - JOIN * SR - 1) layered = true; far = Math.max(far, p.at + p.n); }
-    const changed = mix.match || parts.some((p) => p.chain || p.gain || p.line || p.fi || p.fo);
+    const changed = mix.match || parts.some((p) => p.chain || p.gain || p.line || p.fi || p.fo || p.marks.some((m) => m.until != null));
     return {
       total, parts, plain: !layered && !changed,
       fi: parts.length && !parts[0].at && !parts.some((p) => !p.at && p.fx.fi != null) ? F : 0, fo: parts.some((p) => p.at + p.n === total && p.fx.fo != null) ? 0 : F,
@@ -634,7 +691,7 @@
 
   return {
     SR, SHORT, TOUCH, JOIN, speedOf, lenOf, endOf, toMix, toRec, get, on, lengthOf, audible, create, addTrack, put, fits, roomOn, shift,
-    split, cleave, board, copyStretch, cutStretch, remove, paste, move, trim, settle, seen, addPoint, movePoint, dropPoint, rideStretch,
+    split, cleave, board, copyStretch, cutStretch, silenceAction, silenceStretch, remove, paste, move, trim, settle, seen, addPoint, movePoint, dropPoint, rideStretch,
     follows, edges, job, alike, render, nearest, snapMove, snapEdge, onBeat, joinOf, joinNear, joinRoom, joins, fineTune, setJoin,
     sequence, arrange, transition, cueTime, cueClip, addCue, syncCues, conflict,
   };

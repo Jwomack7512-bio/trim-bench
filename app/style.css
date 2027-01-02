@@ -297,6 +297,9 @@ code { font: 12px var(--mono); background: var(--raised); border-radius: 3px; pa
 .transport .ibtn.play { width: 38px; height: 34px; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .transport .ibtn.play:hover:not(:disabled) { background: var(--accent-hi); }
 .transport .ibtn.play svg { width: 18px; height: 18px; }
+.mode-mix #btnSilence span { display: inline; }
+#btnSilence:enabled { color: var(--accent); border-color: var(--accent); }
+.mode-mix .transport .hover { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lcd { display: flex; align-items: baseline; gap: 6px; height: 34px; padding: 0 12px; margin: 0 4px; border-radius: var(--r); background: var(--lcd); color: var(--lcd-ink); font: 500 19px/34px var(--mono); font-variant-numeric: tabular-nums; box-shadow: inset 0 1px 3px rgba(0,0,0,.45); min-width: 190px; }
 .lcd small { font-size: 12px; opacity: .6; }
 .vsep { width: 1px; height: 22px; background: var(--line); margin: 0 6px; }
@@ -644,8 +647,12 @@ select { cursor: default; }
 #presetList:empty { display: none; }
 #presetList .hitem { cursor: pointer; flex: 1; min-width: 0; }
 .dlg form > input { padding: 8px; background: var(--field); border: 1px solid var(--line); border-radius: var(--r); }
-@media (max-width: 1310px) {
+@media (max-width: 1400px) {
   .mode-mix .transport .tbtn span { display: none; }
+}
+@media (max-width: 900px) {
+  .mode-mix .transport .tbtn { padding: 0 7px; }
+  .mode-mix #btnSilence svg { display: none; }
 }
 @media (max-width: 1180px) {
   .panel { padding: 10px 11px; }
